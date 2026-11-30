@@ -13,6 +13,7 @@ using Rekord.Capture;
 using Rekord.Native;
 using Rekord.SystemServices;
 using RekordCore;
+using CaptureMode = RekordCore.CaptureMode;
 
 namespace Rekord.Overlay;
 
@@ -21,7 +22,8 @@ public enum OverlayMode
     Selecting,
     Countdown,
     Recording,
-    Paused
+    Paused,
+    Scrolling
 }
 
 /// <summary>
@@ -39,19 +41,28 @@ public sealed class SelectionOverlayController
 
     // Toolbar dynamic references
     private TextBlock? _durationLabel;
+    private TextBlock? _scrollStatusLabel;
     private Ellipse? _statusDot;
     private Button? _pauseResumeButton;
     private readonly Dictionary<AspectRatioPreset, Button> _ratioButtons = new();
+    private readonly Dictionary<CaptureMode, Button> _modeButtons = new();
     private Button? _countdownButton;
     private Button? _cursorButton;
     private Button? _clickHighlightButton;
+    private bool _scrollLimitReached;
 
     public DisplayMonitor? TargetMonitor { get; private set; }
     public RectD SelectionRect { get; private set; }
     public OverlayMode Mode { get; private set; } = OverlayMode.Selecting;
+    public CaptureMode CurrentCaptureMode { get; private set; } = CaptureMode.Record;
+    public IntPtr? SnappedWindowHandle { get; private set; }
     public AspectRatioPreset AspectRatio { get; private set; } = AspectRatioPreset.Free;
 
     public event Action? StartRecordingRequested;
+    public event Action? CaptureScreenshotRequested;
+    public event Action? StartScrollRequested;
+    public event Action? FinishScrollRequested;
+    public event Action<CaptureMode>? CaptureModeChanged;
     public event Action? StopRecordingRequested;
     public event Action? TogglePauseRequested;
     public event Action? CancelRequested;
@@ -77,13 +88,16 @@ public sealed class SelectionOverlayController
         }
     }
 
-    public bool ShowForSelection()
+    public bool ShowForSelection(CaptureMode initialMode = CaptureMode.Record)
     {
         var monitor = MonitorInfo.FindMonitorAtCursor();
         if (monitor is null)
             return false;
 
         TargetMonitor = monitor;
+        CurrentCaptureMode = initialMode;
+        SnappedWindowHandle = null;
+        _scrollLimitReached = false;
         var localBounds = new RectD(0, 0, monitor.LogicalBounds.Width, monitor.LogicalBounds.Height);
 
         if (SelectionRect.Width < CaptureGeometry.MinimumDimension ||
@@ -115,6 +129,38 @@ public sealed class SelectionOverlayController
         return true;
     }
 
+    public void SetCaptureMode(CaptureMode mode)
+    {
+        if (CurrentCaptureMode == mode) return;
+        CurrentCaptureMode = mode;
+        if (Mode == OverlayMode.Selecting)
+        {
+            RebuildToolbarContent();
+            UpdateVisuals();
+            RepositionToolbar();
+        }
+        CaptureModeChanged?.Invoke(mode);
+    }
+
+    public void UpdateScrollProgress(int totalHeight, int frames, bool limitReached)
+    {
+        _scrollLimitReached = limitReached;
+        if (_scrollStatusLabel is not null)
+        {
+            _scrollStatusLabel.Text = limitReached
+                ? $"Batas 25.000 px ({frames}f)"
+                : $"{totalHeight:N0} px · {frames}f";
+        }
+        if (_statusDot is not null && Mode == OverlayMode.Scrolling)
+        {
+            _statusDot.Fill = new SolidColorBrush(limitReached ? Colors.Orange : Color.FromRgb(71, 161, 255));
+        }
+        if (Mode == OverlayMode.Scrolling)
+        {
+            ShowOrUpdateBorderStrips(Mode);
+        }
+    }
+
     public void TransitionTo(OverlayMode newMode)
     {
         Mode = newMode;
@@ -124,14 +170,14 @@ public sealed class SelectionOverlayController
             _canvas.InvalidateVisual();
         }
 
-        if (newMode is OverlayMode.Recording or OverlayMode.Paused)
+        if (newMode is OverlayMode.Recording or OverlayMode.Paused or OverlayMode.Scrolling)
         {
             // Detach Owner BEFORE hiding _overlayWindow so WPF does not hide _toolbarWindow too.
             if (_toolbarWindow is not null)
                 _toolbarWindow.Owner = null;
 
-            // Hide full-screen layered overlay completely during recording so DWM never blacks out
-            // DXGI / BitBlt capture. Render the frame border via 4 thin opaque strips strictly OUTSIDE the capture rect.
+            // Hide full-screen layered overlay completely during recording/scrolling so DWM never blacks out
+            // DXGI / BitBlt capture and clicks/scrolls pass straight through into target apps.
             _overlayWindow?.Hide();
             ShowOrUpdateBorderStrips(newMode);
         }
@@ -203,9 +249,12 @@ public sealed class SelectionOverlayController
         const double thickness = 3.0;
         const double pad = 1.0; // 1px outside capture rect so interior pixels are 100% untouched
         var g = SelectionGlobalLogicalRect;
-        var brush = new SolidColorBrush(mode == OverlayMode.Paused
-            ? Color.FromRgb(255, 184, 41)
-            : Color.FromRgb(255, 68, 58));
+        var brush = new SolidColorBrush(mode switch
+        {
+            OverlayMode.Paused => Color.FromRgb(255, 184, 41),
+            OverlayMode.Scrolling => _scrollLimitReached ? Color.FromRgb(255, 165, 0) : Color.FromRgb(71, 161, 255),
+            _ => Color.FromRgb(255, 68, 58)
+        });
 
         var stripRects = new[]
         {
@@ -275,6 +324,7 @@ public sealed class SelectionOverlayController
     private void ApplyAspectRatio(AspectRatioPreset preset)
     {
         if (TargetMonitor is null) return;
+        SnappedWindowHandle = null;
         AspectRatio = preset;
         var fullBounds = new RectD(0, 0, TargetMonitor.LogicalBounds.Width, TargetMonitor.LogicalBounds.Height);
         var safeBounds = fullBounds.Height > 260 ? fullBounds.InsetBy(24, 72) : fullBounds;
@@ -286,6 +336,7 @@ public sealed class SelectionOverlayController
     private void SnapToWindow(SnapWindowCandidate candidate)
     {
         AspectRatio = AspectRatioPreset.Free;
+        SnappedWindowHandle = candidate.Handle;
         SelectionRect = candidate.LogicalLocalRect;
         UpdateVisuals();
         RepositionToolbar();
@@ -325,6 +376,7 @@ public sealed class SelectionOverlayController
         };
         canvas.SelectionChanged += rect =>
         {
+            SnappedWindowHandle = null;
             SelectionRect = rect;
             RepositionToolbar();
         };
@@ -360,7 +412,7 @@ public sealed class SelectionOverlayController
             else if ((e.Key == Key.Enter || e.Key == Key.Space) && Mode == OverlayMode.Selecting)
             {
                 e.Handled = true;
-                StartRecordingRequested?.Invoke();
+                TriggerPrimarySelectionAction();
             }
         };
 
@@ -414,17 +466,37 @@ public sealed class SelectionOverlayController
         RebuildToolbarContent();
     }
 
+    private void TriggerPrimarySelectionAction()
+    {
+        switch (CurrentCaptureMode)
+        {
+            case CaptureMode.Screenshot:
+                CaptureScreenshotRequested?.Invoke();
+                break;
+            case CaptureMode.Scroll:
+                StartScrollRequested?.Invoke();
+                break;
+            default:
+                StartRecordingRequested?.Invoke();
+                break;
+        }
+    }
+
     private void RebuildToolbarContent()
     {
         if (_toolbarRoot is null) return;
         _toolbarRoot.Children.Clear();
         _ratioButtons.Clear();
+        _modeButtons.Clear();
         _durationLabel = null;
+        _scrollStatusLabel = null;
         _statusDot = null;
         _pauseResumeButton = null;
 
         if (Mode == OverlayMode.Selecting)
             BuildSelectionControls(_toolbarRoot);
+        else if (Mode == OverlayMode.Scrolling)
+            BuildScrollingControls(_toolbarRoot);
         else
             BuildRecordingControls(_toolbarRoot);
 
@@ -433,6 +505,31 @@ public sealed class SelectionOverlayController
 
     private void BuildSelectionControls(StackPanel root)
     {
+        // Unified 3-Mode Switcher (Screenshot | Scroll | Rekam)
+        var modeContainer = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var mode in new[] { CaptureMode.Screenshot, CaptureMode.Scroll, CaptureMode.Record })
+        {
+            var capturedMode = mode;
+            var isSelected = CurrentCaptureMode == mode;
+            var accent = mode == CaptureMode.Record
+                ? Color.FromArgb(140, 245, 74, 69)
+                : Color.FromArgb(135, 71, 161, 255);
+            var label = mode switch
+            {
+                CaptureMode.Screenshot => "📷 Shot",
+                CaptureMode.Scroll => "↕ Scroll",
+                _ => "● Rekam"
+            };
+            var mBtn = CreatePillButton(label, isActive: isSelected, activeColor: accent);
+            mBtn.Margin = new Thickness(1.5, 0, 1.5, 0);
+            mBtn.Click += (_, _) => SetCaptureMode(capturedMode);
+            _modeButtons[mode] = mBtn;
+            modeContainer.Children.Add(mBtn);
+        }
+        root.Children.Add(modeContainer);
+
+        root.Children.Add(CreateSeparator());
+
         foreach (var preset in Enum.GetValues<AspectRatioPreset>())
         {
             var captured = preset;
@@ -452,50 +549,112 @@ public sealed class SelectionOverlayController
 
         root.Children.Add(CreateSeparator());
 
-        // Countdown toggle
-        _countdownButton = CreatePillButton(_settings.CountdownSeconds > 0 ? "⏱ 3s" : "⏱ Off", isActive: _settings.CountdownSeconds > 0, activeColor: Color.FromArgb(100, 255, 149, 0));
-        _countdownButton.ToolTip = "Countdown sebelum mulai merekam (Off / 3 detik)";
-        _countdownButton.Margin = new Thickness(2, 0, 2, 0);
-        _countdownButton.Click += (_, _) =>
+        if (CurrentCaptureMode == CaptureMode.Record)
         {
-            _settings.CountdownSeconds = _settings.CountdownSeconds == 0 ? 3 : 0;
-            UpdateVisuals();
-        };
-        root.Children.Add(_countdownButton);
+            // Countdown toggle
+            _countdownButton = CreatePillButton(_settings.CountdownSeconds > 0 ? "⏱ 3s" : "⏱ Off", isActive: _settings.CountdownSeconds > 0, activeColor: Color.FromArgb(100, 255, 149, 0));
+            _countdownButton.ToolTip = "Countdown sebelum mulai merekam (Off / 3 detik)";
+            _countdownButton.Margin = new Thickness(2, 0, 2, 0);
+            _countdownButton.Click += (_, _) =>
+            {
+                _settings.CountdownSeconds = _settings.CountdownSeconds == 0 ? 3 : 0;
+                UpdateVisuals();
+            };
+            root.Children.Add(_countdownButton);
 
-        // Cursor toggle
-        _cursorButton = CreatePillButton("⌖", isActive: _settings.ShowCursor, activeColor: Color.FromArgb(110, 40, 130, 255));
-        _cursorButton.ToolTip = "Tampilkan / sembunyikan kursor mouse";
-        _cursorButton.Margin = new Thickness(2, 0, 2, 0);
-        _cursorButton.Click += (_, _) =>
+            // Cursor toggle
+            _cursorButton = CreatePillButton("⌖", isActive: _settings.ShowCursor, activeColor: Color.FromArgb(110, 40, 130, 255));
+            _cursorButton.ToolTip = "Tampilkan / sembunyikan kursor mouse";
+            _cursorButton.Margin = new Thickness(2, 0, 2, 0);
+            _cursorButton.Click += (_, _) =>
+            {
+                _settings.ShowCursor = !_settings.ShowCursor;
+                UpdateVisuals();
+            };
+            root.Children.Add(_cursorButton);
+
+            // Click highlight toggle
+            _clickHighlightButton = CreatePillButton("◎", isActive: _settings.HighlightClicks, activeColor: Color.FromArgb(110, 235, 65, 130));
+            _clickHighlightButton.ToolTip = "Highlight efek klik mouse";
+            _clickHighlightButton.Margin = new Thickness(2, 0, 2, 0);
+            _clickHighlightButton.Click += (_, _) =>
+            {
+                _settings.HighlightClicks = !_settings.HighlightClicks;
+                UpdateVisuals();
+            };
+            root.Children.Add(_clickHighlightButton);
+
+            root.Children.Add(CreateSeparator());
+        }
+        else
         {
-            _settings.ShowCursor = !_settings.ShowCursor;
-            UpdateVisuals();
-        };
-        root.Children.Add(_cursorButton);
+            _countdownButton = null;
+            _clickHighlightButton = null;
+            _cursorButton = CreatePillButton("⌖", isActive: _settings.ShowCursor, activeColor: Color.FromArgb(110, 71, 161, 255));
+            _cursorButton.ToolTip = "Sertakan kursor mouse pada tangkapan";
+            _cursorButton.Margin = new Thickness(2, 0, 2, 0);
+            _cursorButton.Click += (_, _) =>
+            {
+                _settings.ShowCursor = !_settings.ShowCursor;
+                UpdateVisuals();
+            };
+            root.Children.Add(_cursorButton);
 
-        // Click highlight toggle
-        _clickHighlightButton = CreatePillButton("◎", isActive: _settings.HighlightClicks, activeColor: Color.FromArgb(110, 235, 65, 130));
-        _clickHighlightButton.ToolTip = "Highlight efek klik mouse";
-        _clickHighlightButton.Margin = new Thickness(2, 0, 2, 0);
-        _clickHighlightButton.Click += (_, _) =>
+            root.Children.Add(CreateSeparator());
+        }
+
+        // Primary Action CTA
+        var (ctaText, ctaColor) = CurrentCaptureMode switch
         {
-            _settings.HighlightClicks = !_settings.HighlightClicks;
-            UpdateVisuals();
+            CaptureMode.Screenshot => ("📷 Ambil", Color.FromRgb(56, 152, 255)),
+            CaptureMode.Scroll => ("↕ Mulai Scroll", Color.FromRgb(56, 152, 255)),
+            _ => ("● Record", Color.FromRgb(245, 64, 56))
         };
-        root.Children.Add(_clickHighlightButton);
-
-        root.Children.Add(CreateSeparator());
-
-        // Record button
-        var recBtn = CreateAccentButton("● Record", Color.FromRgb(245, 64, 56));
-        recBtn.Margin = new Thickness(2, 0, 6, 0);
-        recBtn.Click += (_, _) => StartRecordingRequested?.Invoke();
-        root.Children.Add(recBtn);
+        var primaryBtn = CreateAccentButton(ctaText, ctaColor);
+        primaryBtn.Margin = new Thickness(2, 0, 6, 0);
+        primaryBtn.Click += (_, _) => TriggerPrimarySelectionAction();
+        root.Children.Add(primaryBtn);
 
         // Cancel button
         var cancelBtn = CreatePillButton("✕", isActive: false, subtleBg: true);
         cancelBtn.ToolTip = "Batal (Esc)";
+        cancelBtn.Click += (_, _) => CancelRequested?.Invoke();
+        root.Children.Add(cancelBtn);
+    }
+
+    private void BuildScrollingControls(StackPanel root)
+    {
+        _statusDot = new Ellipse
+        {
+            Width = 9,
+            Height = 9,
+            Fill = new SolidColorBrush(_scrollLimitReached ? Colors.Orange : Color.FromRgb(71, 161, 255)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        };
+        root.Children.Add(_statusDot);
+
+        _scrollStatusLabel = new TextBlock
+        {
+            Text = "Scroll perlahan ke bawah…",
+            Foreground = Brushes.White,
+            FontFamily = new FontFamily("Segoe UI"),
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            MinWidth = 118,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        root.Children.Add(_scrollStatusLabel);
+
+        root.Children.Add(CreateSeparator());
+
+        var doneBtn = CreateAccentButton("✓ Selesai & Jahit", Color.FromRgb(56, 152, 255));
+        doneBtn.Margin = new Thickness(0, 0, 6, 0);
+        doneBtn.Click += (_, _) => FinishScrollRequested?.Invoke();
+        root.Children.Add(doneBtn);
+
+        var cancelBtn = CreatePillButton("✕ Batal", isActive: false, subtleBg: true);
+        cancelBtn.ToolTip = "Batal Scrolling Capture (Esc)";
         cancelBtn.Click += (_, _) => CancelRequested?.Invoke();
         root.Children.Add(cancelBtn);
     }

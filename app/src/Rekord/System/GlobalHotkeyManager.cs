@@ -5,24 +5,31 @@ using Rekord.Native;
 namespace Rekord.SystemServices;
 
 /// <summary>
-/// Registers a system-wide Windows hotkey (Ctrl+Shift+6) using Win32 RegisterHotKey
-/// on a dedicated message-only HWND so recording can be triggered from any app without admin privileges.
+/// Registers dual system-wide Windows hotkeys (Ctrl+Shift+6 for Record, Ctrl+Shift+7 for Screenshot)
+/// via Win32 RegisterHotKey on a dedicated message-only HWND without requiring admin privileges.
 /// </summary>
 public sealed class GlobalHotkeyManager : IDisposable
 {
-    public const string ShortcutDisplayLabel = "Ctrl+Shift+6";
+    public const string RecordShortcutLabel = "Ctrl+Shift+6";
+    public const string ScreenshotShortcutLabel = "Ctrl+Shift+7";
+    public const string ShortcutDisplayLabel = RecordShortcutLabel;
 
-    private const int HotkeyId = 0x524B; // 'RK'
-    private readonly Action _onTrigger;
+    private const int HotkeyIdRecord = 0x524B;     // 'RK'
+    private const int HotkeyIdScreenshot = 0x5253; // 'RS'
+
+    private readonly Action _onRecordTrigger;
+    private readonly Action _onScreenshotTrigger;
     private HwndSource? _hwndSource;
-    private bool _isRegistered;
+    private bool _recordRegistered;
+    private bool _screenshotRegistered;
 
-    public GlobalHotkeyManager(Action onTrigger)
+    public GlobalHotkeyManager(Action onRecordTrigger, Action? onScreenshotTrigger = null)
     {
-        _onTrigger = onTrigger;
+        _onRecordTrigger = onRecordTrigger;
+        _onScreenshotTrigger = onScreenshotTrigger ?? onRecordTrigger;
     }
 
-    public bool Register()
+    public (bool RecordOk, bool ScreenshotOk) RegisterAll()
     {
         Unregister();
 
@@ -38,23 +45,27 @@ public sealed class GlobalHotkeyManager : IDisposable
         _hwndSource = new HwndSource(parameters);
         _hwndSource.AddHook(WndProc);
 
-        _isRegistered = Win32Interop.RegisterHotKey(
-            _hwndSource.Handle,
-            HotkeyId,
-            Win32Interop.MOD_CONTROL | Win32Interop.MOD_SHIFT | Win32Interop.MOD_NOREPEAT,
-            Win32Interop.VK_6
-        );
-        return _isRegistered;
+        const uint mods = Win32Interop.MOD_CONTROL | Win32Interop.MOD_SHIFT | Win32Interop.MOD_NOREPEAT;
+        _recordRegistered = Win32Interop.RegisterHotKey(_hwndSource.Handle, HotkeyIdRecord, mods, Win32Interop.VK_6);
+        _screenshotRegistered = Win32Interop.RegisterHotKey(_hwndSource.Handle, HotkeyIdScreenshot, mods, Win32Interop.VK_7);
+        return (_recordRegistered, _screenshotRegistered);
     }
+
+    public bool Register() => RegisterAll().RecordOk;
 
     public void Unregister()
     {
         if (_hwndSource is not null)
         {
-            if (_isRegistered)
+            if (_recordRegistered)
             {
-                Win32Interop.UnregisterHotKey(_hwndSource.Handle, HotkeyId);
-                _isRegistered = false;
+                Win32Interop.UnregisterHotKey(_hwndSource.Handle, HotkeyIdRecord);
+                _recordRegistered = false;
+            }
+            if (_screenshotRegistered)
+            {
+                Win32Interop.UnregisterHotKey(_hwndSource.Handle, HotkeyIdScreenshot);
+                _screenshotRegistered = false;
             }
             _hwndSource.RemoveHook(WndProc);
             _hwndSource.Dispose();
@@ -64,10 +75,19 @@ public sealed class GlobalHotkeyManager : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == Win32Interop.WM_HOTKEY && wParam.ToInt32() == HotkeyId)
+        if (msg == Win32Interop.WM_HOTKEY)
         {
-            handled = true;
-            _onTrigger();
+            var id = wParam.ToInt32();
+            if (id == HotkeyIdRecord)
+            {
+                handled = true;
+                _onRecordTrigger();
+            }
+            else if (id == HotkeyIdScreenshot)
+            {
+                handled = true;
+                _onScreenshotTrigger();
+            }
         }
         return IntPtr.Zero;
     }

@@ -24,9 +24,17 @@ public sealed class AppSettings : INotifyPropertyChanged
     private bool _isLoading;
 
     private bool _quickExportEnabled;
+    private bool _quickExportScreenshotEnabled;
     private string _outputDirectoryPath = DefaultOutputDirectoryPath;
     private bool _autoCopyToClipboard = true;
     private ExportFormat _defaultFormat = ExportFormat.WebP;
+    private ScreenshotFormat _defaultScreenshotFormat = ScreenshotFormat.Png;
+    private int _defaultScreenshotQuality = 85;
+    private bool _defaultScreenshotWebPLossless;
+    private ExportScaleMode _defaultScreenshotScaleMode = ExportScaleMode.Native2x;
+    private int _defaultScreenshotCustomWidth = 1920;
+    private PdfPageSize _defaultScreenshotPdfPageSize = PdfPageSize.Auto;
+    private bool _playScreenshotSound = true;
     private int _defaultFps = 15;
     private ExportScaleMode _defaultScaleMode = ExportScaleMode.Logical1x;
     private int _defaultCustomWidth = 800;
@@ -74,6 +82,54 @@ public sealed class AppSettings : INotifyPropertyChanged
     {
         get => _quickExportEnabled;
         set => SetField(ref _quickExportEnabled, value);
+    }
+
+    public bool QuickExportScreenshotEnabled
+    {
+        get => _quickExportScreenshotEnabled;
+        set => SetField(ref _quickExportScreenshotEnabled, value);
+    }
+
+    public ScreenshotFormat DefaultScreenshotFormat
+    {
+        get => _defaultScreenshotFormat;
+        set => SetField(ref _defaultScreenshotFormat, value);
+    }
+
+    public int DefaultScreenshotQuality
+    {
+        get => _defaultScreenshotQuality;
+        set => SetField(ref _defaultScreenshotQuality, Math.Clamp(value, 1, 100));
+    }
+
+    public bool DefaultScreenshotWebPLossless
+    {
+        get => _defaultScreenshotWebPLossless;
+        set => SetField(ref _defaultScreenshotWebPLossless, value);
+    }
+
+    public ExportScaleMode DefaultScreenshotScaleMode
+    {
+        get => _defaultScreenshotScaleMode;
+        set => SetField(ref _defaultScreenshotScaleMode, value);
+    }
+
+    public int DefaultScreenshotCustomWidth
+    {
+        get => _defaultScreenshotCustomWidth;
+        set => SetField(ref _defaultScreenshotCustomWidth, Math.Clamp(value, ScreenshotExportOptions.MinCustomWidth, ScreenshotExportOptions.MaxCustomWidth));
+    }
+
+    public PdfPageSize DefaultScreenshotPdfPageSize
+    {
+        get => _defaultScreenshotPdfPageSize;
+        set => SetField(ref _defaultScreenshotPdfPageSize, value);
+    }
+
+    public bool PlayScreenshotSound
+    {
+        get => _playScreenshotSound;
+        set => SetField(ref _playScreenshotSound, value);
     }
 
     public string OutputDirectoryPath
@@ -176,6 +232,27 @@ public sealed class AppSettings : INotifyPropertyChanged
         return candidate;
     }
 
+    /// <summary>
+    /// Ensures the output directory exists and returns a unique timestamped screenshot file path.
+    /// </summary>
+    public string MakeScreenshotOutputFilePath(string fileExtension, DateTime? timestamp = null)
+    {
+        var ext = fileExtension.TrimStart('.');
+        var dir = OutputDirectoryPath;
+        Directory.CreateDirectory(dir);
+
+        var dt = timestamp ?? DateTime.Now;
+        var baseName = $"Rekord_Shot_{dt.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)}";
+        var candidate = Path.Combine(dir, $"{baseName}.{ext}");
+        var suffix = 2;
+        while (File.Exists(candidate))
+        {
+            candidate = Path.Combine(dir, $"{baseName}_{suffix}.{ext}");
+            suffix++;
+        }
+        return candidate;
+    }
+
     private void SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
     {
         if (Equals(field, value)) return;
@@ -198,11 +275,19 @@ public sealed class AppSettings : INotifyPropertyChanged
             if (dto is null) return;
 
             _quickExportEnabled = dto.QuickExportEnabled;
+            _quickExportScreenshotEnabled = dto.QuickExportScreenshotEnabled;
             _outputDirectoryPath = string.IsNullOrWhiteSpace(dto.OutputDirectoryPath)
                 ? DefaultOutputDirectoryPath
                 : dto.OutputDirectoryPath;
             _autoCopyToClipboard = dto.AutoCopyToClipboard;
             _defaultFormat = dto.DefaultFormat;
+            _defaultScreenshotFormat = dto.DefaultScreenshotFormat;
+            _defaultScreenshotQuality = Math.Clamp(dto.DefaultScreenshotQuality, 1, 100);
+            _defaultScreenshotWebPLossless = dto.DefaultScreenshotWebPLossless;
+            _defaultScreenshotScaleMode = dto.DefaultScreenshotScaleMode;
+            _defaultScreenshotCustomWidth = Math.Clamp(dto.DefaultScreenshotCustomWidth, ScreenshotExportOptions.MinCustomWidth, ScreenshotExportOptions.MaxCustomWidth);
+            _defaultScreenshotPdfPageSize = dto.DefaultScreenshotPdfPageSize;
+            _playScreenshotSound = dto.PlayScreenshotSound;
             _defaultFps = Math.Clamp(dto.DefaultFps, 1, 60);
             _defaultScaleMode = dto.DefaultScaleMode;
             _defaultCustomWidth = Math.Clamp(dto.DefaultCustomWidth, 120, 4096);
@@ -235,9 +320,17 @@ public sealed class AppSettings : INotifyPropertyChanged
             var dto = new SettingsDto
             {
                 QuickExportEnabled = _quickExportEnabled,
+                QuickExportScreenshotEnabled = _quickExportScreenshotEnabled,
                 OutputDirectoryPath = _outputDirectoryPath,
                 AutoCopyToClipboard = _autoCopyToClipboard,
                 DefaultFormat = _defaultFormat,
+                DefaultScreenshotFormat = _defaultScreenshotFormat,
+                DefaultScreenshotQuality = _defaultScreenshotQuality,
+                DefaultScreenshotWebPLossless = _defaultScreenshotWebPLossless,
+                DefaultScreenshotScaleMode = _defaultScreenshotScaleMode,
+                DefaultScreenshotCustomWidth = _defaultScreenshotCustomWidth,
+                DefaultScreenshotPdfPageSize = _defaultScreenshotPdfPageSize,
+                PlayScreenshotSound = _playScreenshotSound,
                 DefaultFps = _defaultFps,
                 DefaultScaleMode = _defaultScaleMode,
                 DefaultCustomWidth = _defaultCustomWidth,
@@ -262,9 +355,17 @@ public sealed class AppSettings : INotifyPropertyChanged
     private sealed class SettingsDto
     {
         public bool QuickExportEnabled { get; set; }
+        public bool QuickExportScreenshotEnabled { get; set; }
         public string OutputDirectoryPath { get; set; } = DefaultOutputDirectoryPath;
         public bool AutoCopyToClipboard { get; set; } = true;
         public ExportFormat DefaultFormat { get; set; } = ExportFormat.WebP;
+        public ScreenshotFormat DefaultScreenshotFormat { get; set; } = ScreenshotFormat.Png;
+        public int DefaultScreenshotQuality { get; set; } = 85;
+        public bool DefaultScreenshotWebPLossless { get; set; }
+        public ExportScaleMode DefaultScreenshotScaleMode { get; set; } = ExportScaleMode.Native2x;
+        public int DefaultScreenshotCustomWidth { get; set; } = 1920;
+        public PdfPageSize DefaultScreenshotPdfPageSize { get; set; } = PdfPageSize.Auto;
+        public bool PlayScreenshotSound { get; set; } = true;
         public int DefaultFps { get; set; } = 15;
         public ExportScaleMode DefaultScaleMode { get; set; } = ExportScaleMode.Logical1x;
         public int DefaultCustomWidth { get; set; } = 800;
