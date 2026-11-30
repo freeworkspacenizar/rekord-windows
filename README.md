@@ -1,19 +1,22 @@
 # Rekord (Windows)
 
-Aplikasi native Windows 10 (1903+) & Windows 11 (**C# / .NET 8 + WPF + Win32 + DXGI Desktop Duplication**) untuk merekam area layar dengan ukuran dinamis dan mengekspornya ke **Animated WebP** (default, *5–10× smaller size*), **GIF 2-pass**, atau **MP4**.
+Aplikasi native Windows 10 (1903+) & Windows 11 (**C# / .NET 8 + WPF + Win32 + DXGI Desktop Duplication + SkiaSharp**) untuk mengambil **Screenshot Multi-Format** (`PNG`, `JPG`, `WebP`, `AVIF`, `PDF`), **Anotasi Non-Destruktif**, **Scrolling Screenshot**, serta merekam area layar ke **Animated WebP**, **GIF 2-pass**, atau **MP4**.
 
 Folder ini **100% mandiri** — tidak bergantung pada folder lain di luar `Rekord Windows/`.
 
 ## Fitur Utama (Feature Parity dengan Rekord macOS + Windows Extras)
 
-- **System Tray App** + popup kontrol cepat & notifikasi balon Windows.
-- **Global Hotkey `Ctrl+Shift+6`** via Win32 `RegisterHotKey` (tanpa perlu hak Administrator).
-- **Dynamic Selection Overlay** (Per-Monitor DPI V2): 8 resize handle, Aspect Ratio preset (`Free`, `16:9`, `4:3`, `1:1`), **Snap ke Jendela** (`EnumWindows` + `DwmGetWindowAttribute`), dan **Live Pan** saat merekam.
+- **System Tray App (3-Tier Studio Popover)** — Akses 1-klik untuk **Screenshot** (`Ctrl+Shift+7`), **Rekam** (`Ctrl+Shift+6`), dan **Scrolling Screenshot**, panel Quick Preferences sejajar kanan, serta kartu `Ekspor terakhir` lengkap dengan thumbnail & feedback Copy.
+- **Dual Global Hotkeys** — **`Ctrl+Shift+7`** untuk Screenshot dan **`Ctrl+Shift+6`** untuk Rekam via Win32 `RegisterHotKey` (tanpa perlu hak Administrator).
+- **Multi-Format Screenshot (5 Format)** — Export ke **PNG** (transparansi penuh), **JPG** (alpha flatten putih), **WebP** (lossy & lossless + guard batas 16.383 px), **AVIF** (via bundled FFmpeg), dan **PDF** (`Auto`, `A4`, `Letter` dengan multi-page slicing).
+- **Non-Destructive 8-Tool Annotation Editor** — `Select`, `Crop` (auto-remap anotasi), `Arrow`, `Rectangle`, `Ellipse`, `Pen`, `Highlighter`, `Text`, `Numbered Step`, `Blur`, `Pixelate`, **Undo/Redo** (50 langkah), dan **Background Padding** (10 preset gradien/solid/transparan, Corner Radius, Drop Shadow).
+- **Scrolling Screenshot (Manual Live-Stitch)** — Border klik-tembus (*click-through*), deduplikasi otomatis sticky header/footer, batas aman 25.000 px, serta pembatalan global via tombol **`Esc`**.
+- **Dynamic Selection Overlay (Unified 3-Mode Pill)** — Per-Monitor DPI V2, 8 resize handle, Aspect Ratio preset (`Free`, `16:9`, `4:3`, `1:1`), **Snap ke Jendela** (`EnumWindows` + `DwmGetWindowAttribute` + `PrintWindow`), dan **Live Pan** saat merekam.
 - **Tanpa Border Kuning Windows 10:** Perekaman memakai **DXGI Desktop Duplication** (GPU-accelerated) dengan fallback otomatis ke **GDI `BitBlt`**, serta mengecualikan jendela overlay lewat `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`.
-- **Countdown HUD (`Off` / `3s`)** & **Highlight Efek Klik Mouse** (klik kiri merah, klik kanan biru via `WH_MOUSE_LL` yang sengaja ikut terekam).
+- **Countdown HUD (`Off` / `3s`)** & **Highlight Efek Klik Mouse** (klik kiri merah, klik kanan biru via `WH_MOUSE_LL`).
 - **Pause / Resume Tanpa Gap:** PTS retiming via `RecordingTimeline` sehingga jeda tidak menyisakan frame beku.
-- **Studio Preview & Export:** Video player looping + **Trim Timeline Scrubber**, export **Animated WebP** (`libwebp_anim`), **GIF 2-pass** (`palettegen`/`paletteuse`), dan **MP4** (stream copy atau `h264_mf` MediaFoundation + fallback LGPL).
-- **Quick Export & Auto-Copy Clipboard (`CF_HDROP`):** Langsung bisa di-paste sebagai file animasi ke Discord, Slack, Telegram, WhatsApp, Chrome, Notion, dan File Explorer.
+- **Studio Preview & Export:** Video player looping + **Trim Timeline Scrubber**, export **Animated WebP** (`libwebp_anim`), **GIF 2-pass** (`palettegen`/`paletteuse`), dan **MP4**.
+- **Dual Clipboard & Auto-Copy:** Screenshot disalin sebagai native DIB/PNG + `CF_HDROP`; Video/PDF disalin sebagai `CF_HDROP` siap paste ke Discord, Slack, Telegram, WhatsApp, Chrome, Notion, dan File Explorer.
 - **Start with Windows:** Opsi startup per-user (`HKCU\...\Run`) langsung dari jendela Settings.
 
 ## Struktur Folder

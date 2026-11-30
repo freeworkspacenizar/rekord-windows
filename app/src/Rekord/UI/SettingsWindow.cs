@@ -27,8 +27,8 @@ public sealed class SettingsWindow : Window
         _settings = settings;
 
         Title = "Rekord Settings";
-        Width = 520;
-        Height = 610;
+        Width = 540;
+        Height = 680;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.FromRgb(24, 26, 32));
@@ -40,9 +40,13 @@ public sealed class SettingsWindow : Window
         // === Section 1: Alur Export & Penyimpanan ===
         var exportSec = MakeSectionCard("Alur Export & Penyimpanan", out var exportBody);
 
-        var quickCheck = MakeCheckBox("Quick Export (otomatis simpan begitu Stop tanpa Preview)", _settings.QuickExportEnabled);
+        var quickCheck = MakeCheckBox("Quick Export Video (otomatis simpan begitu Stop tanpa Preview)", _settings.QuickExportEnabled);
         quickCheck.Click += (_, _) => _settings.QuickExportEnabled = quickCheck.IsChecked == true;
         exportBody.Children.Add(quickCheck);
+
+        var quickShotCheck = MakeCheckBox("Quick Export Screenshot (langsung simpan tanpa Preview Studio)", _settings.QuickExportScreenshotEnabled);
+        quickShotCheck.Click += (_, _) => _settings.QuickExportScreenshotEnabled = quickShotCheck.IsChecked == true;
+        exportBody.Children.Add(quickShotCheck);
 
         var autoCopyCheck = MakeCheckBox("Auto-Copy hasil ke Clipboard setelah selesai", _settings.AutoCopyToClipboard);
         autoCopyCheck.Click += (_, _) => _settings.AutoCopyToClipboard = autoCopyCheck.IsChecked == true;
@@ -85,8 +89,85 @@ public sealed class SettingsWindow : Window
         exportBody.Children.Add(folderRow);
         root.Children.Add(exportSec);
 
-        // === Section 2: Pengaturan Default Export ===
-        var defaultsSec = MakeSectionCard("Pengaturan Default Export", out var defaultsBody);
+        // === Section 2: Pengaturan Default Screenshot ===
+        var shotSec = MakeSectionCard("Pengaturan Default Screenshot", out var shotBody);
+
+        var shotFormats = Enum.GetValues<ScreenshotFormat>();
+        var shotFmtLabels = new string[shotFormats.Length];
+        for (var i = 0; i < shotFormats.Length; i++)
+            shotFmtLabels[i] = $"{shotFormats[i].GetDisplayLabel()} — {shotFormats[i].GetBadgeText()}";
+        var shotFmtCombo = MakeComboBox(shotFmtLabels, Array.IndexOf(shotFormats, _settings.DefaultScreenshotFormat));
+        shotFmtCombo.SelectionChanged += (_, _) =>
+        {
+            if (shotFmtCombo.SelectedIndex >= 0 && shotFmtCombo.SelectedIndex < shotFormats.Length)
+                _settings.DefaultScreenshotFormat = shotFormats[shotFmtCombo.SelectedIndex];
+        };
+        shotBody.Children.Add(MakeLabeledRow("Default Format", shotFmtCombo));
+
+        var shotScaleModes = Enum.GetValues<ExportScaleMode>();
+        var shotScaleLabels = new string[shotScaleModes.Length];
+        for (var i = 0; i < shotScaleModes.Length; i++)
+            shotScaleLabels[i] = shotScaleModes[i].GetDisplayLabel();
+        var shotScaleCombo = MakeComboBox(shotScaleLabels, Array.IndexOf(shotScaleModes, _settings.DefaultScreenshotScaleMode));
+        shotScaleCombo.SelectionChanged += (_, _) =>
+        {
+            if (shotScaleCombo.SelectedIndex >= 0 && shotScaleCombo.SelectedIndex < shotScaleModes.Length)
+                _settings.DefaultScreenshotScaleMode = shotScaleModes[shotScaleCombo.SelectedIndex];
+        };
+        shotBody.Children.Add(MakeLabeledRow("Skala Resolusi", shotScaleCombo));
+
+        var pdfSizes = Enum.GetValues<PdfPageSize>();
+        var pdfLabels = new string[pdfSizes.Length];
+        for (var i = 0; i < pdfSizes.Length; i++)
+            pdfLabels[i] = pdfSizes[i].GetDisplayLabel();
+        var pdfCombo = MakeComboBox(pdfLabels, Array.IndexOf(pdfSizes, _settings.DefaultScreenshotPdfPageSize));
+        pdfCombo.SelectionChanged += (_, _) =>
+        {
+            if (pdfCombo.SelectedIndex >= 0 && pdfCombo.SelectedIndex < pdfSizes.Length)
+                _settings.DefaultScreenshotPdfPageSize = pdfSizes[pdfCombo.SelectedIndex];
+        };
+        shotBody.Children.Add(MakeLabeledRow("Ukuran Halaman PDF", pdfCombo));
+
+        var shotQualityLabel = new TextBlock
+        {
+            Text = $"{_settings.DefaultScreenshotQuality}%",
+            FontSize = 11.5,
+            Foreground = Brushes.White,
+            Width = 38,
+            TextAlignment = TextAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var shotQualitySlider = new Slider
+        {
+            Minimum = 10,
+            Maximum = 100,
+            Value = _settings.DefaultScreenshotQuality,
+            Width = 185,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        shotQualitySlider.ValueChanged += (_, e) =>
+        {
+            var q = (int)Math.Round(e.NewValue);
+            shotQualityLabel.Text = $"{q}%";
+            _settings.DefaultScreenshotQuality = q;
+        };
+        var qGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        qGroup.Children.Add(shotQualitySlider);
+        qGroup.Children.Add(shotQualityLabel);
+        shotBody.Children.Add(MakeLabeledRow("Kualitas JPG/WebP/AVIF", qGroup));
+
+        var webpLosslessCheck = MakeCheckBox("WebP Lossless sebagai default", _settings.DefaultScreenshotWebPLossless);
+        webpLosslessCheck.Click += (_, _) => _settings.DefaultScreenshotWebPLossless = webpLosslessCheck.IsChecked == true;
+        shotBody.Children.Add(webpLosslessCheck);
+
+        var shutterSoundCheck = MakeCheckBox("Putar suara shutter saat mengambil screenshot", _settings.PlayScreenshotSound);
+        shutterSoundCheck.Click += (_, _) => _settings.PlayScreenshotSound = shutterSoundCheck.IsChecked == true;
+        shotBody.Children.Add(shutterSoundCheck);
+
+        root.Children.Add(shotSec);
+
+        // === Section 3: Pengaturan Default Export Video ===
+        var defaultsSec = MakeSectionCard("Pengaturan Default Export Video", out var defaultsBody);
 
         var formatCombo = MakeComboBox(new[] { "WebP (5–10× smaller size)", "GIF (Universal)" }, _settings.DefaultFormat == ExportFormat.WebP ? 0 : 1);
         _qualityCombo = MakeComboBox(Array.Empty<string>(), 0);
@@ -179,20 +260,35 @@ public sealed class SettingsWindow : Window
         startupCheck.Click += (_, _) => _settings.StartWithWindows = startupCheck.IsChecked == true;
         recBody.Children.Add(startupCheck);
 
-        var hotkeyBadge = new Border
+        var shotHotkeyBadge = new Border
         {
             CornerRadius = new CornerRadius(5),
-            Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+            Background = new SolidColorBrush(Color.FromArgb(40, 71, 161, 255)),
             Padding = new Thickness(8, 3, 8, 3),
             Child = new TextBlock
             {
-                Text = GlobalHotkeyManager.ShortcutDisplayLabel,
+                Text = GlobalHotkeyManager.ScreenshotShortcutLabel,
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 12,
                 Foreground = Brushes.White
             }
         };
-        recBody.Children.Add(MakeLabeledRow("Global Hotkey", hotkeyBadge));
+        recBody.Children.Add(MakeLabeledRow("Global Hotkey Screenshot", shotHotkeyBadge));
+
+        var hotkeyBadge = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Background = new SolidColorBrush(Color.FromArgb(40, 245, 74, 69)),
+            Padding = new Thickness(8, 3, 8, 3),
+            Child = new TextBlock
+            {
+                Text = GlobalHotkeyManager.RecordShortcutLabel,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 12,
+                Foreground = Brushes.White
+            }
+        };
+        recBody.Children.Add(MakeLabeledRow("Global Hotkey Rekam", hotkeyBadge));
         root.Children.Add(recSec);
 
         scroll.Content = root;

@@ -1,8 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -14,16 +16,18 @@ using Rekord.App;
 using Rekord.Native;
 using Rekord.SystemServices;
 using RekordCore;
+using CaptureMode = RekordCore.CaptureMode;
 using DrawingColor = System.Drawing.Color;
 using WinForms = System.Windows.Forms;
 using WpfBrushes = System.Windows.Media.Brushes;
 using WpfColor = System.Windows.Media.Color;
+using WpfImage = System.Windows.Controls.Image;
 
 namespace Rekord.UI;
 
 /// <summary>
 /// Manages the Windows System Tray NotifyIcon, dynamically rendered state icon,
-/// native balloon notifications, and the floating quick-control popover window.
+/// native balloon notifications, and the redesigned 3-tier studio quick-control popover window.
 /// </summary>
 public sealed class TrayController : IDisposable
 {
@@ -38,11 +42,14 @@ public sealed class TrayController : IDisposable
         _notifyIcon = new WinForms.NotifyIcon
         {
             Visible = true,
-            Text = "Rekord (Ctrl+Shift+6)"
+            Text = $"Rekord ({GlobalHotkeyManager.ScreenshotShortcutLabel} • {GlobalHotkeyManager.RecordShortcutLabel})"
         };
 
         var contextMenu = new WinForms.ContextMenuStrip();
-        contextMenu.Items.Add("Pilih Area & Rekam (Ctrl+Shift+6)", null, (_, _) => _coordinator.BeginSelection());
+        contextMenu.Items.Add($"Screenshot ({GlobalHotkeyManager.ScreenshotShortcutLabel})", null, (_, _) => _coordinator.BeginSelection(CaptureMode.Screenshot));
+        contextMenu.Items.Add("Scrolling Screenshot", null, (_, _) => _coordinator.BeginSelection(CaptureMode.Scroll));
+        contextMenu.Items.Add($"Rekam Area ({GlobalHotkeyManager.RecordShortcutLabel})", null, (_, _) => _coordinator.BeginSelection(CaptureMode.Record));
+        contextMenu.Items.Add(new WinForms.ToolStripSeparator());
         contextMenu.Items.Add("Settings…", null, (_, _) => _coordinator.OpenSettings());
         contextMenu.Items.Add(new WinForms.ToolStripSeparator());
         contextMenu.Items.Add("Quit", null, (_, _) => _coordinator.Shutdown());
@@ -62,12 +69,20 @@ public sealed class TrayController : IDisposable
         var (dotColor, tooltip) = _coordinator.SessionState switch
         {
             AppSessionStateKind.Recording => (
-                DrawingColor.FromArgb(245, 64, 56),
+                DrawingColor.FromArgb(245, 74, 69),
                 $"Rekord — Merekam {RecordingTimeline.FormatDuration(_coordinator.ElapsedSeconds)}"
             ),
             AppSessionStateKind.Paused => (
                 DrawingColor.FromArgb(255, 165, 0),
                 "Rekord — Dijeda"
+            ),
+            AppSessionStateKind.ScrollingCapture => (
+                DrawingColor.FromArgb(71, 161, 255),
+                $"Rekord — Scrolling {_coordinator.ScrollCapturedHeight} px"
+            ),
+            AppSessionStateKind.CapturingScreenshot => (
+                DrawingColor.FromArgb(71, 161, 255),
+                "Rekord — Memproses screenshot…"
             ),
             AppSessionStateKind.Countdown => (
                 DrawingColor.FromArgb(255, 149, 0),
@@ -78,21 +93,21 @@ public sealed class TrayController : IDisposable
                 "Rekord — Menyelesaikan rekaman…"
             ),
             AppSessionStateKind.QuickExporting => (
-                DrawingColor.FromArgb(56, 152, 255),
+                DrawingColor.FromArgb(71, 161, 255),
                 $"Rekord — Export {(int)(_coordinator.QuickExportProgress * 100)}%"
             ),
             _ => (
-                DrawingColor.FromArgb(245, 64, 56),
-                $"Rekord ({GlobalHotkeyManager.ShortcutDisplayLabel})"
+                DrawingColor.FromArgb(245, 74, 69),
+                $"Rekord ({GlobalHotkeyManager.ScreenshotShortcutLabel} / {GlobalHotkeyManager.RecordShortcutLabel})"
             )
         };
 
-        var nextIcon = CreateTrayIcon(dotColor, isRecording: _coordinator.SessionState == AppSessionStateKind.Recording);
+        var isActive = _coordinator.SessionState is AppSessionStateKind.Recording or AppSessionStateKind.ScrollingCapture;
+        var nextIcon = CreateTrayIcon(dotColor, isRecording: isActive);
         _notifyIcon.Icon = nextIcon;
         _currentIcon?.Dispose();
         _currentIcon = nextIcon;
 
-        // NotifyIcon.Text is limited to 63 characters on Windows
         _notifyIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
         _popup?.RefreshUI();
     }
@@ -148,8 +163,8 @@ public sealed class TrayController : IDisposable
             return;
         }
 
-        const double width = 312;
-        const double estHeight = 320;
+        const double width = 356;
+        const double estHeight = 420;
         var work = monitor.LogicalWorkArea;
 
         double targetX = work.MaxX - width - 12;
@@ -173,7 +188,6 @@ public sealed class TrayController : IDisposable
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(DrawingColor.Transparent);
 
-        // Dark charcoal squircle background
         using (var bgBrush = new SolidBrush(DrawingColor.FromArgb(255, 28, 30, 38)))
         using (var path = CreateRoundedRect(2, 2, 28, 28, 7))
         {
@@ -182,24 +196,18 @@ public sealed class TrayController : IDisposable
             g.DrawPath(rimPen, path);
         }
 
-        // Crisp white corner viewfinder brackets
         using (var bracketPen = new System.Drawing.Pen(DrawingColor.FromArgb(235, 255, 255, 255), 2.0f))
         {
             bracketPen.StartCap = LineCap.Round;
             bracketPen.EndCap = LineCap.Round;
             const int m = 7;
             const int arm = 5;
-            // Top-left
             g.DrawLines(bracketPen, new[] { new PointF(m, m + arm), new PointF(m, m), new PointF(m + arm, m) });
-            // Top-right
             g.DrawLines(bracketPen, new[] { new PointF(32 - m - arm, m), new PointF(32 - m, m), new PointF(32 - m, m + arm) });
-            // Bottom-left
             g.DrawLines(bracketPen, new[] { new PointF(m, 32 - m - arm), new PointF(m, 32 - m), new PointF(m + arm, 32 - m) });
-            // Bottom-right
             g.DrawLines(bracketPen, new[] { new PointF(32 - m - arm, 32 - m), new PointF(32 - m, 32 - m), new PointF(32 - m, 32 - m - arm) });
         }
 
-        // Center status dot (larger when actively recording)
         var r = isRecording ? 6.5f : 5.0f;
         using (var dotBrush = new SolidBrush(centerColor))
         {
@@ -238,15 +246,36 @@ public sealed class TrayController : IDisposable
     }
 }
 
+/// <summary>
+/// Redesigned 3-tier studio Tray Popover matching Rekord macOS Opsi 1 visual color hierarchy:
+/// - Tier 1: Elevated subtle color-tinted Screenshot (Sky Blue) & Rekam (Crimson) tiles with 28x28 tinted icon badges
+/// - Tier 2: Quiet neutral Scrolling Screenshot strip with soft sky-blue family cue
+/// - Tier 3: Recessed Quick Preferences tray with flush-right sleek toggle switches
+/// - Unified Last Export card with 38x38 thumbnail & green checkmark Copy feedback
+/// </summary>
 internal sealed class TrayPopupWindow : Window
 {
+    private static readonly WpfColor CaptureBlue = WpfColor.FromRgb(71, 161, 255);
+    private static readonly WpfColor RekordCrimson = WpfColor.FromRgb(245, 74, 69);
+    private static readonly WpfColor PopoverBg = WpfColor.FromRgb(24, 26, 32);
+    private static readonly WpfColor RecessedBg = WpfColor.FromRgb(17, 19, 24);
+    private static readonly WpfColor SurfaceCardBg = WpfColor.FromArgb(14, 255, 255, 255);
+
     private readonly AppCoordinator _coordinator;
     private readonly StackPanel _actionContainer = new();
-    private readonly CheckBox _quickExportCheck;
-    private readonly CheckBox _autoCopyCheck;
-    private readonly Border _lastExportCard;
+    private readonly TextBlock _folderBtnLabel = new();
+
+    private readonly PopoverSwitchRow _quickShotSwitch;
+    private readonly PopoverSwitchRow _quickVideoSwitch;
+    private readonly PopoverSwitchRow _autoCopySwitch;
+
+    private readonly StackPanel _lastExportSection = new();
+    private readonly Border _lastExportThumbHost;
     private readonly TextBlock _lastExportName = new();
     private readonly TextBlock _lastExportMeta = new();
+    private readonly Button _copyLastBtn;
+
+    private readonly Border _errorBanner;
     private readonly TextBlock _errorLabel;
 
     public TrayPopupWindow(AppCoordinator coordinator)
@@ -259,7 +288,7 @@ internal sealed class TrayPopupWindow : Window
         ShowInTaskbar = false;
         Topmost = true;
         ResizeMode = ResizeMode.NoResize;
-        Width = 312;
+        Width = 356;
         SizeToContent = SizeToContent.Height;
 
         SourceInitialized += (_, _) =>
@@ -275,167 +304,214 @@ internal sealed class TrayPopupWindow : Window
 
         var root = new StackPanel { Margin = new Thickness(14) };
 
-        // Header
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleStack.Children.Add(new Ellipse
+        // 1. Header — Rekord crimson mark + interactive Output Folder button
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+
+        var folderBtn = MakeFolderHeaderButton();
+        DockPanel.SetDock(folderBtn, Dock.Right);
+        header.Children.Add(folderBtn);
+
+        var brandStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var dotRing = new Grid { Width = 16, Height = 16, Margin = new Thickness(0, 0, 7, 0) };
+        dotRing.Children.Add(new Ellipse
         {
-            Width = 12,
-            Height = 12,
-            Fill = new SolidColorBrush(WpfColor.FromRgb(245, 69, 61)),
-            Margin = new Thickness(0, 0, 8, 0)
+            Width = 15,
+            Height = 15,
+            Stroke = new SolidColorBrush(WpfColor.FromArgb(90, RekordCrimson.R, RekordCrimson.G, RekordCrimson.B)),
+            StrokeThickness = 2.5
         });
-        titleStack.Children.Add(new TextBlock
+        dotRing.Children.Add(new Ellipse
+        {
+            Width = 9,
+            Height = 9,
+            Fill = new SolidColorBrush(RekordCrimson)
+        });
+        brandStack.Children.Add(dotRing);
+        brandStack.Children.Add(new TextBlock
         {
             Text = "Rekord",
-            FontSize = 14,
-            FontWeight = FontWeights.Bold,
-            Foreground = WpfBrushes.White
+            FontSize = 13.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = WpfBrushes.White,
+            VerticalAlignment = VerticalAlignment.Center
         });
-        header.Children.Add(titleStack);
-
-        var hotkeyBadge = new Border
-        {
-            CornerRadius = new CornerRadius(5),
-            Background = new SolidColorBrush(WpfColor.FromArgb(40, 255, 255, 255)),
-            Padding = new Thickness(6, 2, 6, 2),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Child = new TextBlock
-            {
-                Text = GlobalHotkeyManager.ShortcutDisplayLabel,
-                FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-                FontSize = 10.5,
-                Foreground = new SolidColorBrush(WpfColor.FromArgb(200, 255, 255, 255))
-            }
-        };
-        DockPanel.SetDock(hotkeyBadge, Dock.Right);
-        header.Children.Add(hotkeyBadge);
+        header.Children.Add(brandStack);
         root.Children.Add(header);
 
-        // Dynamic Action Section
+        // 2. Primary + Secondary Capture Deck
         root.Children.Add(_actionContainer);
-        root.Children.Add(MakeDivider());
 
-        // Quick Toggles
-        _quickExportCheck = new CheckBox
-        {
-            Foreground = WpfBrushes.White,
-            FontSize = 12,
-            Margin = new Thickness(0, 2, 0, 6),
-            IsChecked = _coordinator.Settings.QuickExportEnabled
-        };
-        _quickExportCheck.Click += (_, _) =>
-        {
-            _coordinator.Settings.QuickExportEnabled = _quickExportCheck.IsChecked == true;
-            RefreshUI();
-        };
-        root.Children.Add(_quickExportCheck);
+        // 3. Tier 3 — Recessed Quick Preferences Tray (flush-right aligned switches)
+        var prefsStack = new StackPanel();
 
-        _autoCopyCheck = new CheckBox
-        {
-            Content = "Auto-Copy ke Clipboard",
-            Foreground = WpfBrushes.White,
-            FontSize = 12,
-            Margin = new Thickness(0, 0, 0, 2),
-            IsChecked = _coordinator.Settings.AutoCopyToClipboard
-        };
-        _autoCopyCheck.Click += (_, _) =>
-        {
-            _coordinator.Settings.AutoCopyToClipboard = _autoCopyCheck.IsChecked == true;
-        };
-        root.Children.Add(_autoCopyCheck);
+        _quickShotSwitch = new PopoverSwitchRow(
+            title: "Quick Export Screenshot",
+            badge: _coordinator.Settings.DefaultScreenshotFormat.GetDisplayLabel(),
+            subtitle: "Langsung simpan tanpa Preview",
+            initialValue: _coordinator.Settings.QuickExportScreenshotEnabled,
+            onToggled: v => _coordinator.Settings.QuickExportScreenshotEnabled = v
+        );
+        prefsStack.Children.Add(_quickShotSwitch);
+        prefsStack.Children.Add(MakeInnerRule());
 
-        // Last Export Card
+        _quickVideoSwitch = new PopoverSwitchRow(
+            title: "Quick Export Video",
+            badge: _coordinator.Settings.DefaultFormat.GetDisplayName(),
+            subtitle: "Langsung simpan begitu Stop",
+            initialValue: _coordinator.Settings.QuickExportEnabled,
+            onToggled: v => _coordinator.Settings.QuickExportEnabled = v
+        );
+        prefsStack.Children.Add(_quickVideoSwitch);
+        prefsStack.Children.Add(MakeInnerRule());
+
+        _autoCopySwitch = new PopoverSwitchRow(
+            title: "Auto-Copy ke Clipboard",
+            badge: null,
+            subtitle: null,
+            initialValue: _coordinator.Settings.AutoCopyToClipboard,
+            onToggled: v => _coordinator.Settings.AutoCopyToClipboard = v
+        );
+        prefsStack.Children.Add(_autoCopySwitch);
+
+        var prefsTray = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(RecessedBg),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(18, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 12, 0, 0),
+            Child = prefsStack
+        };
+        root.Children.Add(prefsTray);
+
+        // 4. Unified Last Export Card
+        _lastExportSection.Margin = new Thickness(0, 12, 0, 0);
+        _lastExportSection.Children.Add(new TextBlock
+        {
+            Text = "Ekspor terakhir",
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            Foreground = new SolidColorBrush(WpfColor.FromArgb(145, 255, 255, 255)),
+            Margin = new Thickness(0, 0, 0, 6)
+        });
+
+        _lastExportThumbHost = new Border
+        {
+            Width = 38,
+            Height = 38,
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(WpfColor.FromArgb(18, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(24, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+
         _lastExportName.Foreground = WpfBrushes.White;
-        _lastExportName.FontSize = 11.5;
-        _lastExportName.FontWeight = FontWeights.SemiBold;
+        _lastExportName.FontSize = 12;
+        _lastExportName.FontWeight = FontWeights.Medium;
         _lastExportName.TextTrimming = TextTrimming.CharacterEllipsis;
 
-        _lastExportMeta.Foreground = new SolidColorBrush(WpfColor.FromArgb(170, 255, 255, 255));
-        _lastExportMeta.FontSize = 10.5;
+        _lastExportMeta.Foreground = new SolidColorBrush(WpfColor.FromArgb(150, 255, 255, 255));
+        _lastExportMeta.FontSize = 11;
 
-        var copyBtn = MakeSmallButton("Copy");
-        copyBtn.Margin = new Thickness(6, 0, 4, 0);
-        copyBtn.Click += (_, _) =>
+        _copyLastBtn = MakeIconActionButton("❐", "Salin ke Clipboard");
+        _copyLastBtn.Margin = new Thickness(6, 0, 5, 0);
+        _copyLastBtn.Click += async (_, _) =>
         {
             if (_coordinator.LastExport is LastExportInfo info)
-                _coordinator.CopyMediaToClipboard(info.FilePath);
+            {
+                await _coordinator.CopyLastExportToClipboardAsync(info);
+                _copyLastBtn.Content = "✓";
+                _copyLastBtn.Foreground = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
+                await Task.Delay(1400);
+                _copyLastBtn.Content = "❐";
+                _copyLastBtn.Foreground = WpfBrushes.White;
+            }
         };
 
-        var folderBtn = MakeSmallButton("Folder");
-        folderBtn.Click += (_, _) =>
+        var revealBtn = MakeIconActionButton("📁", "Tampilkan di File Explorer");
+        revealBtn.Click += (_, _) =>
         {
             if (_coordinator.LastExport is LastExportInfo info)
                 AppCoordinator.RevealInExplorer(info.FilePath);
         };
 
-        var cardRow = new DockPanel();
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        btns.Children.Add(copyBtn);
-        btns.Children.Add(folderBtn);
-        DockPanel.SetDock(btns, Dock.Right);
-        cardRow.Children.Add(btns);
+        var exportRow = new DockPanel();
+        var iconBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        iconBtns.Children.Add(_copyLastBtn);
+        iconBtns.Children.Add(revealBtn);
+        DockPanel.SetDock(iconBtns, Dock.Right);
+        exportRow.Children.Add(iconBtns);
 
-        var metaCol = new StackPanel();
+        DockPanel.SetDock(_lastExportThumbHost, Dock.Left);
+        exportRow.Children.Add(_lastExportThumbHost);
+
+        var metaCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         metaCol.Children.Add(_lastExportName);
         metaCol.Children.Add(_lastExportMeta);
-        cardRow.Children.Add(metaCol);
+        exportRow.Children.Add(metaCol);
 
-        var cardStack = new StackPanel();
-        cardStack.Children.Add(new TextBlock
+        var exportCard = new Border
         {
-            Text = "Ekspor Terakhir",
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(WpfColor.FromArgb(160, 255, 255, 255)),
-            Margin = new Thickness(0, 0, 0, 4)
-        });
-        cardStack.Children.Add(cardRow);
-
-        _lastExportCard = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(WpfColor.FromArgb(26, 255, 255, 255)),
-            Padding = new Thickness(8),
-            Margin = new Thickness(0, 10, 0, 0),
-            Child = cardStack,
-            Visibility = Visibility.Collapsed
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(SurfaceCardBg),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(24, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(9),
+            Child = exportRow
         };
-        root.Children.Add(_lastExportCard);
+        _lastExportSection.Children.Add(exportCard);
+        _lastExportSection.Visibility = Visibility.Collapsed;
+        root.Children.Add(_lastExportSection);
 
         // Error Banner
         _errorLabel = new TextBlock
         {
-            Foreground = new SolidColorBrush(WpfColor.FromRgb(255, 110, 100)),
+            Foreground = new SolidColorBrush(WpfColor.FromArgb(230, 255, 255, 255)),
             FontSize = 11,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 8, 0, 0),
+            TextWrapping = TextWrapping.Wrap
+        };
+        _errorBanner = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(WpfColor.FromArgb(28, RekordCrimson.R, RekordCrimson.G, RekordCrimson.B)),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(65, RekordCrimson.R, RekordCrimson.G, RekordCrimson.B)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 10, 0, 0),
+            Child = _errorLabel,
             Visibility = Visibility.Collapsed
         };
-        root.Children.Add(_errorLabel);
+        root.Children.Add(_errorBanner);
 
-        root.Children.Add(MakeDivider());
+        // 5. Quiet Footer Utility Bar
+        root.Children.Add(new Border
+        {
+            Height = 1,
+            Background = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255)),
+            Margin = new Thickness(0, 12, 0, 8)
+        });
 
-        // Footer
         var footer = new DockPanel();
-        var settingsBtn = MakeLinkButton("⚙ Settings…", WpfBrushes.White);
-        settingsBtn.Click += (_, _) => _coordinator.OpenSettings();
-        footer.Children.Add(settingsBtn);
-
-        var quitBtn = MakeLinkButton("Quit", new SolidColorBrush(WpfColor.FromArgb(170, 255, 255, 255)));
+        var quitBtn = MakeFooterButton("Quit", muted: true);
         quitBtn.Click += (_, _) => _coordinator.Shutdown();
         DockPanel.SetDock(quitBtn, Dock.Right);
         footer.Children.Add(quitBtn);
+
+        var settingsBtn = MakeFooterButton("⚙  Settings…", muted: false);
+        settingsBtn.Click += (_, _) => _coordinator.OpenSettings();
+        footer.Children.Add(settingsBtn);
         root.Children.Add(footer);
 
         Content = new Border
         {
             Margin = new Thickness(8),
             CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(WpfColor.FromRgb(28, 30, 36)),
-            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(45, 255, 255, 255)),
+            Background = new SolidColorBrush(PopoverBg),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(30, 255, 255, 255)),
             BorderThickness = new Thickness(1),
-            Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 18, Opacity = 0.55, ShadowDepth = 4 },
+            Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 20, Opacity = 0.6, ShadowDepth = 4 },
             Child = root
         };
 
@@ -444,10 +520,13 @@ internal sealed class TrayPopupWindow : Window
 
     public void RefreshUI()
     {
-        var fmtName = _coordinator.Settings.DefaultFormat.GetDisplayName();
-        _quickExportCheck.Content = $"Quick Export ({fmtName}) — simpan langsung";
-        _quickExportCheck.IsChecked = _coordinator.Settings.QuickExportEnabled;
-        _autoCopyCheck.IsChecked = _coordinator.Settings.AutoCopyToClipboard;
+        var s = _coordinator.Settings;
+        var folderName = System.IO.Path.GetFileName(s.OutputDirectoryPath.TrimEnd('\\', '/'));
+        _folderBtnLabel.Text = string.IsNullOrWhiteSpace(folderName) ? "Rekord" : folderName;
+
+        _quickShotSwitch.Update(s.QuickExportScreenshotEnabled, s.DefaultScreenshotFormat.GetDisplayLabel());
+        _quickVideoSwitch.Update(s.QuickExportEnabled, s.DefaultFormat.GetDisplayName());
+        _autoCopySwitch.Update(s.AutoCopyToClipboard, null);
 
         _actionContainer.Children.Clear();
 
@@ -456,23 +535,74 @@ internal sealed class TrayPopupWindow : Window
             case AppSessionStateKind.Idle:
             case AppSessionStateKind.Previewing:
             {
-                var btn = MakePrimaryButton("◎  Pilih Area & Rekam");
-                btn.Click += (_, _) => _coordinator.BeginSelection();
-                _actionContainer.Children.Add(btn);
+                // Tier 1: 2 equal-width color-coded tinted tiles
+                var topRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+                topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var shotTile = MakeTier1Tile(
+                    title: "Screenshot",
+                    subtitle: $"{s.DefaultScreenshotFormat.GetDisplayLabel()} · {s.DefaultScreenshotScaleMode.GetShortLabel()}",
+                    shortcut: "Ctrl+⇧+7",
+                    glyph: "📷",
+                    accent: CaptureBlue,
+                    onClick: () => _coordinator.BeginSelection(CaptureMode.Screenshot)
+                );
+                Grid.SetColumn(shotTile, 0);
+
+                var recTile = MakeTier1Tile(
+                    title: "Rekam",
+                    subtitle: $"{s.DefaultFormat.GetDisplayName()} · {s.DefaultFps} fps",
+                    shortcut: "Ctrl+⇧+6",
+                    glyph: "●",
+                    accent: RekordCrimson,
+                    onClick: () => _coordinator.BeginSelection(CaptureMode.Record)
+                );
+                Grid.SetColumn(recTile, 2);
+
+                topRow.Children.Add(shotTile);
+                topRow.Children.Add(recTile);
+                _actionContainer.Children.Add(topRow);
+
+                // Tier 2: Quiet neutral Scrolling Screenshot strip with soft sky-blue family cue
+                var scrollRow = MakeTier2WideRow(
+                    title: "Scrolling Screenshot",
+                    meta: "Manual live-stitch",
+                    glyph: "↕",
+                    accent: CaptureBlue,
+                    onClick: () => _coordinator.BeginSelection(CaptureMode.Scroll)
+                );
+                _actionContainer.Children.Add(scrollRow);
                 break;
             }
             case AppSessionStateKind.Selecting:
             {
+                var mode = _coordinator.ActiveSelectionMode;
                 var row = new Grid();
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var startBtn = MakePrimaryButton("Mulai Rekam");
-                startBtn.Click += (_, _) => _coordinator.StartRecordingFromSelection();
+                var (ctaLabel, ctaColor) = mode switch
+                {
+                    CaptureMode.Screenshot => ("📷 Ambil Screenshot", CaptureBlue),
+                    CaptureMode.Scroll => ("↕ Mulai Scroll", CaptureBlue),
+                    _ => ("● Mulai Rekam", RekordCrimson)
+                };
+                var startBtn = MakeSolidButton(ctaLabel, ctaColor);
+                startBtn.Click += (_, _) =>
+                {
+                    if (mode == CaptureMode.Screenshot)
+                        _ = _coordinator.CaptureScreenshotFromSelectionAsync();
+                    else if (mode == CaptureMode.Scroll)
+                        _coordinator.StartScrollCaptureFromSelection();
+                    else
+                        _coordinator.StartRecordingFromSelection();
+                };
                 Grid.SetColumn(startBtn, 0);
 
-                var cancelBtn = MakeSecondaryButton("Batal");
+                var cancelBtn = MakeNeutralButton("Batal");
                 cancelBtn.Click += (_, _) => _coordinator.CancelSession();
                 Grid.SetColumn(cancelBtn, 2);
 
@@ -484,7 +614,7 @@ internal sealed class TrayPopupWindow : Window
             case AppSessionStateKind.Countdown:
             {
                 var row = new DockPanel();
-                var cancelBtn = MakeSmallButton("Batal");
+                var cancelBtn = MakeNeutralButton("Batal");
                 cancelBtn.Click += (_, _) => _coordinator.CancelSession();
                 DockPanel.SetDock(cancelBtn, Dock.Right);
                 row.Children.Add(cancelBtn);
@@ -495,13 +625,85 @@ internal sealed class TrayPopupWindow : Window
                     FontSize = 12.5,
                     VerticalAlignment = VerticalAlignment.Center
                 });
-                _actionContainer.Children.Add(row);
+                _actionContainer.Children.Add(WrapActiveCard(row));
+                break;
+            }
+            case AppSessionStateKind.CapturingScreenshot:
+            {
+                _actionContainer.Children.Add(WrapActiveCard(new TextBlock
+                {
+                    Text = "Memproses screenshot…",
+                    Foreground = WpfBrushes.White,
+                    FontSize = 12.5
+                }));
+                break;
+            }
+            case AppSessionStateKind.ScrollingCapture:
+            {
+                var panel = new StackPanel();
+                var top = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+                var meta = new TextBlock
+                {
+                    Text = $"{_coordinator.ScrollCapturedHeight:N0} px · {_coordinator.ScrollCapturedFrames}f",
+                    Foreground = new SolidColorBrush(WpfColor.FromArgb(165, 255, 255, 255)),
+                    FontSize = 11.5,
+                    FontFamily = new System.Windows.Media.FontFamily("Consolas")
+                };
+                DockPanel.SetDock(meta, Dock.Right);
+                top.Children.Add(meta);
+
+                var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                left.Children.Add(new Ellipse
+                {
+                    Width = 8,
+                    Height = 8,
+                    Fill = new SolidColorBrush(_coordinator.ScrollLimitReached ? Colors.Orange : CaptureBlue),
+                    Margin = new Thickness(0, 0, 6, 0)
+                });
+                left.Children.Add(new TextBlock
+                {
+                    Text = _coordinator.ScrollLimitReached ? "Batas 25.000 px tercapai" : "Scrolling Capture",
+                    Foreground = WpfBrushes.White,
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold
+                });
+                top.Children.Add(left);
+                panel.Children.Add(top);
+
+                panel.Children.Add(new ProgressBar
+                {
+                    Minimum = 0,
+                    Maximum = ImageStitcher.MaxStitchedHeight,
+                    Value = Math.Min(ImageStitcher.MaxStitchedHeight, _coordinator.ScrollCapturedHeight),
+                    Height = 5,
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Foreground = new SolidColorBrush(_coordinator.ScrollLimitReached ? Colors.Orange : CaptureBlue)
+                });
+
+                var btns = new Grid();
+                btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+                btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var doneBtn = MakeSolidButton("✓ Selesai & Jahit", CaptureBlue);
+                doneBtn.Click += (_, _) => _ = _coordinator.FinishScrollCaptureAsync();
+                Grid.SetColumn(doneBtn, 0);
+
+                var cancelBtn = MakeNeutralButton("Batal");
+                cancelBtn.Click += (_, _) => _coordinator.CancelSession();
+                Grid.SetColumn(cancelBtn, 2);
+
+                btns.Children.Add(doneBtn);
+                btns.Children.Add(cancelBtn);
+                panel.Children.Add(btns);
+                _actionContainer.Children.Add(WrapActiveCard(panel));
                 break;
             }
             case AppSessionStateKind.Recording:
             case AppSessionStateKind.Paused:
             {
                 var isPaused = _coordinator.SessionState == AppSessionStateKind.Paused;
+                var panel = new StackPanel();
                 var statusRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
                 var timeTxt = new TextBlock
                 {
@@ -519,115 +721,358 @@ internal sealed class TrayPopupWindow : Window
                 {
                     Width = 8,
                     Height = 8,
-                    Fill = isPaused ? WpfBrushes.Orange : new SolidColorBrush(WpfColor.FromRgb(245, 64, 56)),
+                    Fill = isPaused ? WpfBrushes.Orange : new SolidColorBrush(RekordCrimson),
                     Margin = new Thickness(0, 0, 6, 0)
                 });
                 left.Children.Add(new TextBlock
                 {
-                    Text = isPaused ? "Rekaman Dijeda" : "Sedang Merekam…",
+                    Text = isPaused ? "Rekaman dijeda" : "Sedang merekam",
                     Foreground = WpfBrushes.White,
                     FontSize = 12,
                     FontWeight = FontWeights.SemiBold
                 });
                 statusRow.Children.Add(left);
-                _actionContainer.Children.Add(statusRow);
+                panel.Children.Add(statusRow);
 
                 var btnRow = new Grid();
                 btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
                 btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                var pauseBtn = MakeSecondaryButton(isPaused ? "▶ Resume" : "❚❚ Pause");
+                var pauseBtn = MakeNeutralButton(isPaused ? "▶ Resume" : "❚❚ Pause");
                 pauseBtn.Click += (_, _) => _coordinator.TogglePauseResume();
                 Grid.SetColumn(pauseBtn, 0);
 
-                var stopBtn = MakePrimaryButton("■ Stop");
+                var stopBtn = MakeSolidButton("■ Stop", RekordCrimson);
                 stopBtn.Click += (_, _) => _coordinator.StopRecording();
                 Grid.SetColumn(stopBtn, 2);
 
                 btnRow.Children.Add(pauseBtn);
                 btnRow.Children.Add(stopBtn);
-                _actionContainer.Children.Add(btnRow);
+                panel.Children.Add(btnRow);
+                _actionContainer.Children.Add(WrapActiveCard(panel));
                 break;
             }
             case AppSessionStateKind.Stopping:
             {
-                _actionContainer.Children.Add(new TextBlock
+                _actionContainer.Children.Add(WrapActiveCard(new TextBlock
                 {
                     Text = "Menyelesaikan rekaman…",
                     Foreground = WpfBrushes.White,
-                    FontSize = 12.5,
-                    Margin = new Thickness(0, 4, 0, 4)
-                });
+                    FontSize = 12.5
+                }));
                 break;
             }
             case AppSessionStateKind.QuickExporting:
             {
                 var pct = (int)(_coordinator.QuickExportProgress * 100);
-                _actionContainer.Children.Add(new TextBlock
+                var panel = new StackPanel();
+                panel.Children.Add(new TextBlock
                 {
-                    Text = $"Quick Export mengonversi {fmtName} ({pct}%)…",
+                    Text = $"Quick Export sedang memproses ({pct}%)…",
                     Foreground = WpfBrushes.White,
                     FontSize = 12,
                     Margin = new Thickness(0, 0, 0, 6)
                 });
-                _actionContainer.Children.Add(new ProgressBar
+                panel.Children.Add(new ProgressBar
                 {
                     Minimum = 0,
                     Maximum = 1,
                     Value = _coordinator.QuickExportProgress,
-                    Height = 6
+                    Height = 5,
+                    Foreground = new SolidColorBrush(CaptureBlue)
                 });
+                _actionContainer.Children.Add(WrapActiveCard(panel));
                 break;
             }
         }
 
+        // Last Export Card
         if (_coordinator.LastExport is LastExportInfo info)
         {
-            _lastExportCard.Visibility = Visibility.Visible;
+            _lastExportSection.Visibility = Visibility.Visible;
             _lastExportName.Text = System.IO.Path.GetFileName(info.FilePath);
-            _lastExportMeta.Text = $"{info.Format.GetDisplayName()} • {AppCoordinator.FormatBytes(info.FileSize)}";
+            _lastExportMeta.Text = $"{info.FormatLabel} · {AppCoordinator.FormatBytes(info.FileSize)}";
+            if (info.Thumbnail is not null)
+            {
+                _lastExportThumbHost.Child = new WpfImage
+                {
+                    Source = info.Thumbnail,
+                    Stretch = Stretch.UniformToFill
+                };
+            }
+            else
+            {
+                _lastExportThumbHost.Child = new TextBlock
+                {
+                    Text = info.IsScreenshot ? "🖼" : "🎞",
+                    FontSize = 16,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = new SolidColorBrush(WpfColor.FromArgb(170, 255, 255, 255))
+                };
+            }
         }
         else
         {
-            _lastExportCard.Visibility = Visibility.Collapsed;
+            _lastExportSection.Visibility = Visibility.Collapsed;
         }
 
+        // Error Banner
         if (!string.IsNullOrWhiteSpace(_coordinator.LastError))
         {
             _errorLabel.Text = _coordinator.LastError;
-            _errorLabel.Visibility = Visibility.Visible;
+            _errorBanner.Visibility = Visibility.Visible;
         }
         else
         {
-            _errorLabel.Visibility = Visibility.Collapsed;
+            _errorBanner.Visibility = Visibility.Collapsed;
         }
     }
 
-    private static Border MakeDivider() => new()
+    private Border MakeTier1Tile(string title, string subtitle, string shortcut, string glyph, WpfColor accent, Action onClick)
+    {
+        var badgeBorder = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(7.5),
+            Background = new SolidColorBrush(WpfColor.FromArgb(44, accent.R, accent.G, accent.B)),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(62, accent.R, accent.G, accent.B)),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = glyph,
+                FontSize = glyph == "●" ? 13 : 12.5,
+                Foreground = new SolidColorBrush(accent),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+
+        var shortcutPill = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(WpfColor.FromArgb(15, 255, 255, 255)),
+            Padding = new Thickness(5, 2, 5, 2),
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = new TextBlock
+            {
+                Text = shortcut,
+                FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                FontSize = 9.5,
+                Foreground = new SolidColorBrush(WpfColor.FromArgb(155, 255, 255, 255))
+            }
+        };
+
+        var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 11) };
+        DockPanel.SetDock(shortcutPill, Dock.Right);
+        topRow.Children.Add(shortcutPill);
+        topRow.Children.Add(badgeBorder);
+
+        var body = new StackPanel();
+        body.Children.Add(topRow);
+        body.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = WpfBrushes.White
+        });
+        body.Children.Add(new TextBlock
+        {
+            Text = subtitle,
+            FontSize = 11,
+            Foreground = new SolidColorBrush(WpfColor.FromArgb(150, 255, 255, 255)),
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+
+        System.Windows.Media.Brush MakeTileFill(bool hover) => new System.Windows.Media.LinearGradientBrush(
+            WpfColor.FromArgb((byte)(hover ? 40 : 22), accent.R, accent.G, accent.B),
+            WpfColor.FromArgb((byte)(hover ? 18 : 9), accent.R, accent.G, accent.B),
+            45
+        );
+
+        var tile = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Background = MakeTileFill(false),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(52, accent.R, accent.G, accent.B)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11),
+            Cursor = Cursors.Hand,
+            Child = body
+        };
+
+        tile.MouseEnter += (_, _) =>
+        {
+            tile.Background = MakeTileFill(true);
+            tile.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(105, accent.R, accent.G, accent.B));
+            badgeBorder.Background = new SolidColorBrush(WpfColor.FromArgb(66, accent.R, accent.G, accent.B));
+        };
+        tile.MouseLeave += (_, _) =>
+        {
+            tile.Background = MakeTileFill(false);
+            tile.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(52, accent.R, accent.G, accent.B));
+            badgeBorder.Background = new SolidColorBrush(WpfColor.FromArgb(44, accent.R, accent.G, accent.B));
+        };
+        tile.MouseLeftButtonUp += (_, _) => onClick();
+        return tile;
+    }
+
+    private Border MakeTier2WideRow(string title, string meta, string glyph, WpfColor accent, Action onClick)
+    {
+        var iconText = new TextBlock
+        {
+            Text = glyph,
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(WpfColor.FromArgb(210, accent.R, accent.G, accent.B)),
+            Width = 20,
+            TextAlignment = TextAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        };
+
+        var titleText = new TextBlock
+        {
+            Text = title,
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            Foreground = new SolidColorBrush(WpfColor.FromArgb(228, 255, 255, 255)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var chevron = new TextBlock
+        {
+            Text = "›",
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(WpfColor.FromArgb(115, 255, 255, 255)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, -1, 0, 0)
+        };
+
+        var metaText = new TextBlock
+        {
+            Text = meta,
+            FontSize = 11,
+            Foreground = new SolidColorBrush(WpfColor.FromArgb(130, 255, 255, 255)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var row = new DockPanel();
+        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        right.Children.Add(metaText);
+        right.Children.Add(chevron);
+        DockPanel.SetDock(right, Dock.Right);
+        row.Children.Add(right);
+
+        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        left.Children.Add(iconText);
+        left.Children.Add(titleText);
+        row.Children.Add(left);
+
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(WpfColor.FromArgb(10, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 9, 11, 9),
+            Cursor = Cursors.Hand,
+            Child = row
+        };
+
+        border.MouseEnter += (_, _) =>
+        {
+            border.Background = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255));
+            border.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(62, accent.R, accent.G, accent.B));
+            iconText.Foreground = new SolidColorBrush(accent);
+            titleText.Foreground = WpfBrushes.White;
+            chevron.Foreground = new SolidColorBrush(accent);
+        };
+        border.MouseLeave += (_, _) =>
+        {
+            border.Background = new SolidColorBrush(WpfColor.FromArgb(10, 255, 255, 255));
+            border.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255));
+            iconText.Foreground = new SolidColorBrush(WpfColor.FromArgb(210, accent.R, accent.G, accent.B));
+            titleText.Foreground = new SolidColorBrush(WpfColor.FromArgb(228, 255, 255, 255));
+            chevron.Foreground = new SolidColorBrush(WpfColor.FromArgb(115, 255, 255, 255));
+        };
+        border.MouseLeftButtonUp += (_, _) => onClick();
+        return border;
+    }
+
+    private Border MakeFolderHeaderButton()
+    {
+        var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "📁",
+            FontSize = 11,
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        _folderBtnLabel.FontSize = 12;
+        _folderBtnLabel.FontWeight = FontWeights.Medium;
+        _folderBtnLabel.Foreground = new SolidColorBrush(WpfColor.FromArgb(165, 255, 255, 255));
+        _folderBtnLabel.VerticalAlignment = VerticalAlignment.Center;
+        stack.Children.Add(_folderBtnLabel);
+
+        var btn = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Background = WpfBrushes.Transparent,
+            Padding = new Thickness(7, 3, 7, 3),
+            Cursor = Cursors.Hand,
+            ToolTip = "Buka folder output",
+            Child = stack
+        };
+        btn.MouseEnter += (_, _) =>
+        {
+            btn.Background = new SolidColorBrush(WpfColor.FromArgb(22, 255, 255, 255));
+            _folderBtnLabel.Foreground = WpfBrushes.White;
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            btn.Background = WpfBrushes.Transparent;
+            _folderBtnLabel.Foreground = new SolidColorBrush(WpfColor.FromArgb(165, 255, 255, 255));
+        };
+        btn.MouseLeftButtonUp += (_, _) =>
+        {
+            try
+            {
+                Directory.CreateDirectory(_coordinator.Settings.OutputDirectoryPath);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_coordinator.Settings.OutputDirectoryPath}\"") { UseShellExecute = true });
+            }
+            catch { }
+        };
+        return btn;
+    }
+
+    private static Border WrapActiveCard(UIElement child) => new()
+    {
+        CornerRadius = new CornerRadius(9),
+        Background = new SolidColorBrush(SurfaceCardBg),
+        BorderBrush = new SolidColorBrush(WpfColor.FromArgb(24, 255, 255, 255)),
+        BorderThickness = new Thickness(1),
+        Padding = new Thickness(10),
+        Child = child
+    };
+
+    private static Border MakeInnerRule() => new()
     {
         Height = 1,
-        Background = new SolidColorBrush(WpfColor.FromArgb(30, 255, 255, 255)),
-        Margin = new Thickness(0, 10, 0, 10)
+        Background = new SolidColorBrush(WpfColor.FromArgb(16, 255, 255, 255)),
+        Margin = new Thickness(12, 0, 0, 0)
     };
 
-    private static Button MakePrimaryButton(string text) => new()
+    private static Button MakeSolidButton(string text, WpfColor color) => new()
     {
         Content = text,
         Foreground = WpfBrushes.White,
-        Background = new SolidColorBrush(WpfColor.FromRgb(245, 69, 61)),
-        FontSize = 12.5,
-        FontWeight = FontWeights.SemiBold,
-        Padding = new Thickness(10, 8, 10, 8),
-        BorderThickness = new Thickness(0),
-        Cursor = Cursors.Hand
-    };
-
-    private static Button MakeSecondaryButton(string text) => new()
-    {
-        Content = text,
-        Foreground = WpfBrushes.White,
-        Background = new SolidColorBrush(WpfColor.FromArgb(45, 255, 255, 255)),
+        Background = new SolidColorBrush(color),
         FontSize = 12,
         FontWeight = FontWeights.SemiBold,
         Padding = new Thickness(10, 7, 10, 7),
@@ -635,25 +1080,173 @@ internal sealed class TrayPopupWindow : Window
         Cursor = Cursors.Hand
     };
 
-    private static Button MakeSmallButton(string text) => new()
+    private static Button MakeNeutralButton(string text) => new()
     {
         Content = text,
         Foreground = WpfBrushes.White,
-        Background = new SolidColorBrush(WpfColor.FromArgb(40, 255, 255, 255)),
-        FontSize = 11,
-        Padding = new Thickness(7, 3, 7, 3),
-        BorderThickness = new Thickness(0),
+        Background = new SolidColorBrush(WpfColor.FromArgb(22, 255, 255, 255)),
+        BorderBrush = new SolidColorBrush(WpfColor.FromArgb(26, 255, 255, 255)),
+        BorderThickness = new Thickness(1),
+        FontSize = 12,
+        FontWeight = FontWeights.Medium,
+        Padding = new Thickness(10, 7, 10, 7),
         Cursor = Cursors.Hand
     };
 
-    private static Button MakeLinkButton(string text, System.Windows.Media.Brush fg) => new()
+    private static Button MakeIconActionButton(string glyph, string tooltip) => new()
     {
-        Content = text,
-        Foreground = fg,
-        Background = WpfBrushes.Transparent,
+        Content = glyph,
+        Width = 28,
+        Height = 28,
+        Foreground = WpfBrushes.White,
+        Background = new SolidColorBrush(WpfColor.FromArgb(18, 255, 255, 255)),
+        BorderBrush = new SolidColorBrush(WpfColor.FromArgb(24, 255, 255, 255)),
+        BorderThickness = new Thickness(1),
         FontSize = 12,
-        BorderThickness = new Thickness(0),
-        Padding = new Thickness(2),
+        ToolTip = tooltip,
         Cursor = Cursors.Hand
     };
+
+    private static Button MakeFooterButton(string text, bool muted)
+    {
+        var baseFg = muted
+            ? new SolidColorBrush(WpfColor.FromArgb(150, 255, 255, 255))
+            : new SolidColorBrush(WpfColor.FromArgb(225, 255, 255, 255));
+        var btn = new Button
+        {
+            Content = text,
+            Foreground = baseFg,
+            Background = WpfBrushes.Transparent,
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(7, 4, 7, 4),
+            Cursor = Cursors.Hand
+        };
+        btn.MouseEnter += (_, _) =>
+        {
+            btn.Foreground = WpfBrushes.White;
+            btn.Background = new SolidColorBrush(WpfColor.FromArgb(22, 255, 255, 255));
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            btn.Foreground = baseFg;
+            btn.Background = WpfBrushes.Transparent;
+        };
+        return btn;
+    }
+
+    /// <summary>
+    /// Flush-right aligned toggle switch row for the recessed Quick Preferences tray.
+    /// </summary>
+    private sealed class PopoverSwitchRow : Grid
+    {
+        private readonly Border _badgeBorder;
+        private readonly TextBlock _badgeText;
+        private readonly Border _track;
+        private readonly Ellipse _thumb;
+        private bool _isOn;
+
+        public PopoverSwitchRow(string title, string? badge, string? subtitle, bool initialValue, Action<bool> onToggled)
+        {
+            _isOn = initialValue;
+            Margin = new Thickness(12, subtitle is null ? 9 : 8, 12, subtitle is null ? 9 : 8);
+            ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = WpfBrushes.White
+            });
+
+            _badgeText = new TextBlock
+            {
+                Text = badge ?? string.Empty,
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(WpfColor.FromArgb(165, 255, 255, 255))
+            };
+            _badgeBorder = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Background = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255)),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = string.IsNullOrEmpty(badge) ? Visibility.Collapsed : Visibility.Visible,
+                Child = _badgeText
+            };
+            titleRow.Children.Add(_badgeBorder);
+            left.Children.Add(titleRow);
+
+            if (!string.IsNullOrEmpty(subtitle))
+            {
+                left.Children.Add(new TextBlock
+                {
+                    Text = subtitle,
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(WpfColor.FromArgb(145, 255, 255, 255)),
+                    Margin = new Thickness(0, 2, 0, 0)
+                });
+            }
+
+            SetColumn(left, 0);
+            Children.Add(left);
+
+            // Sleek macOS/Win11 pill switch
+            _thumb = new Ellipse
+            {
+                Width = 14,
+                Height = 14,
+                Fill = WpfBrushes.White,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _track = new Border
+            {
+                Width = 34,
+                Height = 18,
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(2),
+                Cursor = Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0),
+                Child = _thumb
+            };
+            _track.MouseLeftButtonUp += (_, _) =>
+            {
+                _isOn = !_isOn;
+                ApplyVisual();
+                onToggled(_isOn);
+            };
+            SetColumn(_track, 1);
+            Children.Add(_track);
+
+            ApplyVisual();
+        }
+
+        public void Update(bool isOn, string? badge)
+        {
+            _isOn = isOn;
+            if (!string.IsNullOrEmpty(badge))
+            {
+                _badgeText.Text = badge;
+                _badgeBorder.Visibility = Visibility.Visible;
+            }
+            ApplyVisual();
+        }
+
+        private void ApplyVisual()
+        {
+            _track.Background = new SolidColorBrush(_isOn
+                ? WpfColor.FromRgb(40, 138, 255)
+                : WpfColor.FromArgb(42, 255, 255, 255));
+            _thumb.HorizontalAlignment = _isOn ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        }
+    }
 }
