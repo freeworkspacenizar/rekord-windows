@@ -264,15 +264,23 @@ public sealed class AppCoordinator : IDisposable
         _overlayController.TransitionTo(OverlayMode.Scrolling);
         NotifyStateChanged();
 
-        _ = Task.Run(async () =>
+        _ = BeginScrollPollingAfterFlushAsync(monitor, rect, includeCursor);
+    }
+
+    private async Task BeginScrollPollingAfterFlushAsync(DisplayMonitor monitor, RectD rect, bool includeCursor)
+    {
+        try
         {
-            await Task.Delay(60).ConfigureAwait(false);
-            Application.Current?.Dispatcher.Invoke(() =>
-            {
-                if (SessionState != AppSessionStateKind.ScrollingCapture) return;
-                _scrollCaptureEngine.Start(monitor, rect, includeCursor);
-            });
-        });
+            await Task.Delay(75);
+            if (SessionState != AppSessionStateKind.ScrollingCapture) return;
+            _scrollCaptureEngine.Start(monitor, rect, includeCursor);
+        }
+        catch (Exception ex)
+        {
+            LastError = $"Gagal memulai Scrolling Screenshot: {ex.Message}";
+            CancelSession();
+            _trayController?.OpenPopup();
+        }
     }
 
     public async Task FinishScrollCaptureAsync()
@@ -530,6 +538,13 @@ public sealed class AppCoordinator : IDisposable
         {
             if (SessionState == AppSessionStateKind.ScrollingCapture)
                 CancelSession();
+        };
+        _scrollCaptureEngine.CaptureFailed += msg =>
+        {
+            if (SessionState != AppSessionStateKind.ScrollingCapture) return;
+            LastError = msg;
+            CancelSession();
+            _trayController?.OpenPopup();
         };
 
         _captureEngine.DurationUpdated += secs =>

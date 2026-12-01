@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -7,14 +6,14 @@ using System.Windows;
 using Rekord.Native;
 using Rekord.SystemServices;
 using RekordCore;
-using SkiaSharp;
 
 namespace Rekord.Capture;
 
 /// <summary>
 /// Orchestrates manual live-stitch scrolling screenshot capture on Windows:
-/// polls the selected region on a background loop, feeds frames incrementally into <see cref="ImageStitcher"/>,
-/// installs a low-level keyboard hook so pressing Esc anywhere cancels capture, and yields the stitched bitmap on Finish.
+/// polls the selected region on a resilient background loop (~9 fps), feeds frames incrementally
+/// into <see cref="ImageStitcher"/>, installs a safe low-level Esc cancel hook, surfaces errors instead
+/// of swallowing them silently, and yields the stitched bitmap on Finish.
 /// </summary>
 public sealed class ScrollCaptureEngine : IDisposable
 {
@@ -23,8 +22,6 @@ public sealed class ScrollCaptureEngine : IDisposable
     private CancellationTokenSource? _cts;
     private Task? _pollTask;
     private DisplayMonitor? _monitor;
-    private RectD _region;
-    private bool _includeCursor;
     private int _generation;
 
     private IntPtr _keyboardHook = IntPtr.Zero;
@@ -32,6 +29,7 @@ public sealed class ScrollCaptureEngine : IDisposable
 
     public event Action<int, int, bool>? ProgressUpdated;
     public event Action? CancelKeyPressed;
+    public event Action<string>? CaptureFailed;
 
     public bool IsRunning
     {
@@ -53,20 +51,23 @@ public sealed class ScrollCaptureEngine : IDisposable
             _stitcher = stitcher;
             _cts = cts;
             _monitor = monitor;
-            _region = logicalLocalRect;
-            _includeCursor = includeCursor;
         }
 
-        InstallEscapeHook();
+        // Best-effort global Esc hook; must NEVER throw or block polling start on PublishSingleFile builds
+        TryInstallEscapeHook();
 
-        // Capture initial frame immediately, then poll at ~7 fps (140 ms)
+        // Capture initial frame immediately, then poll at ~9 fps (110 ms) for responsive smooth-scroll detection
         _pollTask = Task.Run(async () =>
         {
-            try
+            var consecutiveErrors = 0;
+
+            while (!cts.IsCancellationRequested)
             {
-                while (!cts.IsCancellationRequested)
+                try
                 {
                     using var shot = ScreenshotCaptureEngine.CaptureRegion(monitor, logicalLocalRect, includeCursor);
+                    consecutiveErrors = 0;
+
                     StitchAppendResult res;
                     lock (_lock)
                     {
@@ -92,17 +93,37 @@ public sealed class ScrollCaptureEngine : IDisposable
 
                     if (res.LimitReached)
                         break;
-
-                    await Task.Delay(140, cts.Token).ConfigureAwait(false);
                 }
-            }
-            catch (OperationCanceledException)
-            {
-                // Normal termination
-            }
-            catch
-            {
-                // Ignore transient capture errors during scroll polling
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    consecutiveErrors++;
+                    if (consecutiveErrors >= 6)
+                    {
+                        var msg = ex.Message;
+                        Application.Current?.Dispatcher.BeginInvoke(() =>
+                        {
+                            lock (_lock)
+                            {
+                                if (_generation != gen) return;
+                            }
+                            CaptureFailed?.Invoke($"Scrolling capture gagal menangkap layar: {msg}");
+                        });
+                        break;
+                    }
+                }
+
+                try
+                {
+                    await Task.Delay(110, cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }, cts.Token);
     }
@@ -186,21 +207,28 @@ public sealed class ScrollCaptureEngine : IDisposable
         stitcher?.Dispose();
     }
 
-    private void InstallEscapeHook()
+    private void TryInstallEscapeHook()
     {
-        RemoveEscapeHook();
-        _keyboardProc = KeyboardHookCallback;
-        using var proc = Process.GetCurrentProcess();
-        using var mod = proc.MainModule;
-        var hMod = Win32Interop.GetModuleHandle(mod?.ModuleName);
-        _keyboardHook = Win32Interop.SetWindowsHookEx(Win32Interop.WH_KEYBOARD_LL, _keyboardProc, hMod, 0);
+        try
+        {
+            RemoveEscapeHook();
+            _keyboardProc = KeyboardHookCallback;
+            // GetModuleHandle(null) reliably returns the current executable HMODULE even under PublishSingleFile=true
+            var hMod = Win32Interop.GetModuleHandle(null);
+            _keyboardHook = Win32Interop.SetWindowsHookEx(Win32Interop.WH_KEYBOARD_LL, _keyboardProc, hMod, 0);
+        }
+        catch
+        {
+            _keyboardHook = IntPtr.Zero;
+            _keyboardProc = null;
+        }
     }
 
     private void RemoveEscapeHook()
     {
         if (_keyboardHook != IntPtr.Zero)
         {
-            Win32Interop.UnhookWindowsHookEx(_keyboardHook);
+            try { Win32Interop.UnhookWindowsHookEx(_keyboardHook); } catch { }
             _keyboardHook = IntPtr.Zero;
         }
         _keyboardProc = null;

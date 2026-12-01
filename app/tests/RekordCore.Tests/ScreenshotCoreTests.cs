@@ -363,4 +363,64 @@ public sealed class ScreenshotCoreTests
         // Expected height = header (44) + 320 + 200 + 200 + 200 + footer (36) = 1000 px
         Assert.InRange(stitched!.Height, 985, 1015);
     }
+
+    [Fact]
+    public void ImageStitcher_HandlesWhiteProsePageWithMovingWindowsScrollbarAndGentleSmoothScroll()
+    {
+        // Simulates a real Windows Chrome/Edge white-background docs page with sparse text lines
+        // AND an 18px right-edge vertical scrollbar whose thumb moves DOWN as content scrolls DOWN.
+        const int w = 640;
+        const int scrollbarW = 18;
+        const int totalDocH = 1800;
+        const int viewH = 500;
+
+        var fullInfo = new SKImageInfo(w - scrollbarW, totalDocH, SKColorType.Bgra8888, SKAlphaType.Premul, SKColorSpace.CreateSrgb());
+        using var fullDoc = new SKBitmap(fullInfo);
+        using (var c = new SKCanvas(fullDoc))
+        {
+            c.Clear(SKColors.White);
+            using var tf = SKTypeface.Default;
+            using var paint = new SKPaint { Color = new SKColor(32, 36, 44), TextSize = 16, IsAntialias = true, Typeface = tf };
+            for (var line = 0; line < 55; line++)
+            {
+                var y = 26 + line * 32;
+                c.DrawText($"Section {line + 1}: Rekord Windows scrolling screenshot prose line #{line * 7 + 3}", 24, y, paint);
+            }
+            c.Flush();
+        }
+
+        SKBitmap CaptureWithWindowsScrollbar(int scrollY)
+        {
+            var info = new SKImageInfo(w, viewH, SKColorType.Bgra8888, SKAlphaType.Premul, SKColorSpace.CreateSrgb());
+            var frame = new SKBitmap(info);
+            using var c = new SKCanvas(frame);
+            c.Clear(SKColors.White);
+            c.DrawBitmap(fullDoc, new SKRect(0, scrollY, w - scrollbarW, scrollY + viewH), new SKRect(0, 0, w - scrollbarW, viewH));
+
+            // Right-edge Windows scrollbar track + moving thumb (moves DOWN opposite to content)
+            using var trackPaint = new SKPaint { Color = new SKColor(240, 240, 240) };
+            c.DrawRect(w - scrollbarW, 0, scrollbarW, viewH, trackPaint);
+            var thumbH = 90;
+            var thumbY = (int)((double)scrollY / (totalDocH - viewH) * (viewH - thumbH));
+            using var thumbPaint = new SKPaint { Color = new SKColor(150, 150, 156) };
+            c.DrawRect(w - scrollbarW + 3, thumbY, scrollbarW - 6, thumbH, thumbPaint);
+            c.Flush();
+            return frame;
+        }
+
+        using var stitcher = new ImageStitcher();
+        // Mix of gentle smooth-scroll (40px, 60px) and normal wheel scrolls (180px, 240px)
+        int[] scrollPositions = { 0, 40, 100, 280, 520, 760 };
+        foreach (var y in scrollPositions)
+        {
+            using var f = CaptureWithWindowsScrollbar(y);
+            var r = stitcher.AppendFrame(f);
+            Assert.True(r.Accepted, $"Expected scroll frame at y={y} to be accepted");
+        }
+
+        using var stitched = stitcher.BuildStitchedBitmap();
+        Assert.NotNull(stitched);
+        // Expected total height = 500 + 760 = 1260 px
+        Assert.InRange(stitched!.Height, 1235, 1285);
+    }
 }

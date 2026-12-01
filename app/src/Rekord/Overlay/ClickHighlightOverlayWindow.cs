@@ -64,9 +64,7 @@ public sealed class ClickHighlightOverlayWindow : IDisposable
         win.Show();
 
         _hookDelegate = MouseHookCallback;
-        using var curProcess = Process.GetCurrentProcess();
-        using var curModule = curProcess.MainModule;
-        var moduleHandle = Win32Interop.GetModuleHandle(curModule?.ModuleName);
+        var moduleHandle = Win32Interop.GetModuleHandle(null);
         _hookHandle = Win32Interop.SetWindowsHookEx(Win32Interop.WH_MOUSE_LL, _hookDelegate, moduleHandle, 0);
     }
 

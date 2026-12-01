@@ -13,15 +13,34 @@ public readonly record struct StitchAppendResult(
 );
 
 /// <summary>
-/// Deep module performing live vertical scrolling screenshot stitching.
-/// Materializes compact appended strips instead of retaining full frames, automatically detects
-/// and deduplicates sticky headers/footers, supports fast scroll steps (up to ~70% viewport),
-/// rejects static duplicates or upward scrolling, and enforces a safe 25,000 px cap.
+/// Deep module performing live vertical scrolling screenshot stitching (feature-parity with Rekord macOS).
+/// Uses full-overlap validated grayscale template matching with automatic right-edge Windows scrollbar exclusion,
+/// outlier-tolerant sticky header/footer deduplication, compact materialized strips (never retaining full frames),
+/// ClearType/smooth-scroll tolerance, upward-scroll rejection, and a safe 25,000 px height cap.
 /// </summary>
 public sealed class ImageStitcher : IDisposable
 {
     public const int MaxStitchedHeight = 25000;
-    public const int MaxStitchedFrames = 120;
+    public const int MaxStitchedFrames = 160;
+
+    private readonly struct GrayFingerprint
+    {
+        public int Width { get; }
+        public int Height { get; }
+        public int VStep { get; }
+        /// <summary>Excludes rightmost columns so Windows vertical scrollbars (~18-24px) never corrupt matching.</summary>
+        public int ActiveColumns { get; }
+        public byte[] Pixels { get; }
+
+        public GrayFingerprint(int width, int height, int vStep, int activeColumns, byte[] pixels)
+        {
+            Width = width;
+            Height = height;
+            VStep = vStep;
+            ActiveColumns = activeColumns;
+            Pixels = pixels;
+        }
+    }
 
     private sealed class StripEntry : IDisposable
     {
@@ -31,18 +50,28 @@ public sealed class ImageStitcher : IDisposable
     }
 
     private readonly List<StripEntry> _strips = new();
-    private SKBitmap? _lastFrame;
-    private SKBitmap? _stickyFooterStrip;
+    private GrayFingerprint? _prevFingerprint;
+    private SKBitmap? _lastFooterStrip;
+
     private int _frameWidth;
     private int _frameHeight;
-    private int _stickyHeaderHeight;
-    private int _stickyFooterHeight;
-    private int _totalHeight;
+    private bool _hasStartedScrolling;
+    private int _lockedScrollBottomPx;
+    private int _accumulatedBodyHeight;
     private int _acceptedFrames;
+    private bool _isLimitReached;
 
-    public int TotalHeight => _totalHeight + (_stickyFooterStrip?.Height ?? 0);
+    public int TotalHeight
+    {
+        get
+        {
+            var footerH = _hasStartedScrolling ? (_lastFooterStrip?.Height ?? 0) : 0;
+            return Math.Min(MaxStitchedHeight, _accumulatedBodyHeight + footerH);
+        }
+    }
+
     public int AcceptedFrames => _acceptedFrames;
-    public bool LimitReached => TotalHeight >= MaxStitchedHeight || _acceptedFrames >= MaxStitchedFrames;
+    public bool LimitReached => _isLimitReached || TotalHeight >= MaxStitchedHeight || _acceptedFrames >= MaxStitchedFrames;
 
     public StitchAppendResult AppendFrame(SKBitmap frame)
     {
@@ -52,105 +81,219 @@ public sealed class ImageStitcher : IDisposable
         if (LimitReached)
             return new StitchAppendResult(false, TotalHeight, _acceptedFrames, true, 0);
 
-        // First frame initializes geometry
-        if (_lastFrame is null)
+        var currFP = MakeFingerprint(frame);
+
+        // First frame initializes dimensions and materialized base strip
+        if (_acceptedFrames == 0)
         {
             _frameWidth = frame.Width;
             _frameHeight = frame.Height;
-            _lastFrame = frame.Copy();
-            _strips.Add(new StripEntry(frame.Copy()));
-            _totalHeight = frame.Height;
+            _prevFingerprint = currFP;
+            var initialCap = Math.Min(frame.Height, MaxStitchedHeight);
+            var baseStrip = SliceRows(frame, 0, initialCap);
+            _strips.Add(new StripEntry(baseStrip));
+            _accumulatedBodyHeight = baseStrip.Height;
+            _lastFooterStrip = null;
             _acceptedFrames = 1;
-            return new StitchAppendResult(true, TotalHeight, _acceptedFrames, LimitReached, 0);
+            if (_accumulatedBodyHeight >= MaxStitchedHeight)
+                _isLimitReached = true;
+            return new StitchAppendResult(true, TotalHeight, _acceptedFrames, _isLimitReached, 0);
         }
 
-        // Ignore mismatched frame dimensions
-        if (frame.Width != _frameWidth || frame.Height != _frameHeight)
-            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
-
-        // Extract row luminance signatures for fast, robust vertical alignment & sticky detection
-        var prevLuma = ComputeRowSignatures(_lastFrame);
-        var currLuma = ComputeRowSignatures(frame);
-
-        // 1. Check if frame is nearly identical (no scroll)
-        if (ComputeMeanRowDiff(prevLuma, currLuma, 0, _frameHeight) < 2.0)
-            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
-
-        // 2. Detect sticky header & sticky footer (unchanged top/bottom bands between frames)
-        var detectedTop = DetectStickyHeader(prevLuma, currLuma, _frameHeight);
-        var detectedBottom = DetectStickyFooter(prevLuma, currLuma, _frameHeight);
-
-        // Lock sticky margins conservatively on the second frame (or refine upward if still pinned)
-        if (_acceptedFrames == 1)
+        // Reject mismatched dimensions
+        if (frame.Width != _frameWidth || frame.Height != _frameHeight || _prevFingerprint is not GrayFingerprint prevFP ||
+            prevFP.Width != currFP.Width || prevFP.Height != currFP.Height)
         {
-            _stickyHeaderHeight = detectedTop;
-            _stickyFooterHeight = detectedBottom;
-
-            // If a sticky footer was detected, trim it off the bottom of the first strip and save it for finalization
-            if (_stickyFooterHeight > 0 && _strips.Count == 1 && _strips[0].Bitmap.Height > _stickyFooterHeight + 20)
-            {
-                var first = _strips[0].Bitmap;
-                var bodyH = first.Height - _stickyFooterHeight;
-                _stickyFooterStrip = SliceRows(first, bodyH, _stickyFooterHeight);
-                var trimmed = SliceRows(first, 0, bodyH);
-                _strips[0].Dispose();
-                _strips[0] = new StripEntry(trimmed);
-                _totalHeight = bodyH;
-            }
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
         }
+
+        // 1. Skip unchanged frames quickly via middle-band MAD (gentle threshold 0.65 catches white prose + smooth scroll)
+        var midStart = currFP.Height * 25 / 100;
+        var midEnd = currFP.Height * 80 / 100;
+        var zeroMidMAD = BandMAD(prevFP, currFP, midStart, midStart, Math.Max(1, midEnd - midStart));
+        if (zeroMidMAD < 0.65)
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        // 2. Detect static sticky header & sticky footer rows (excluding right scrollbar, tolerating cursor outliers)
+        var maxStickyTop = currFP.Height * 35 / 100;
+        var maxStickyBottom = currFP.Height * 25 / 100;
+        var stickyTop = 0;
+        while (stickyTop < maxStickyTop && IsStaticRow(prevFP, currFP, stickyTop))
+            stickyTop++;
+
+        var stickyBottom = 0;
+        while (stickyBottom < maxStickyBottom)
+        {
+            var r = currFP.Height - 1 - stickyBottom;
+            if (IsStaticRow(prevFP, currFP, r))
+                stickyBottom++;
+            else
+                break;
+        }
+
+        var scrollTop = stickyTop;
+        var scrollBottom = currFP.Height - stickyBottom;
+        var scrollH = scrollBottom - scrollTop;
+        if (scrollH < 32)
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        // 3. High-range downward template matching (supports both smooth 4px scrolls and fast ~80% viewport jumps)
+        var minShift = Math.Max(2, 4 / Math.Max(1, currFP.VStep));
+        var templateH = Math.Min(64, Math.Max(18, scrollH / 6));
+
+        // Anchor template near bottom of scrolling region for maximum shift range; fall back upward if bottom is blank
+        var primaryStart = Math.Max(scrollTop + 4, scrollBottom - templateH - 2);
+        var fallbackStart = scrollTop + Math.Max(4, (scrollH - templateH) * 58 / 100);
+        var fallbackTopStart = scrollTop + Math.Max(4, (scrollH - templateH) * 35 / 100);
+
+        int templateStart;
+        if (BandMAD(prevFP, currFP, primaryStart, primaryStart, templateH) >= 1.2)
+            templateStart = primaryStart;
+        else if (BandMAD(prevFP, currFP, fallbackStart, fallbackStart, templateH) >= 1.2)
+            templateStart = fallbackStart;
+        else if (BandMAD(prevFP, currFP, fallbackTopStart, fallbackTopStart, templateH) >= 1.2)
+            templateStart = fallbackTopStart;
         else
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        var maxDownShift = Math.Min(templateStart - scrollTop, scrollH - 16);
+        if (maxDownShift < minShift)
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        // Collect downward candidates via template strip, then score top 5 over FULL overlap viewport
+        var candidates = new List<(int Dy, double Mad)>();
+        for (var dy = minShift; dy <= maxDownShift; dy++)
         {
-            // Keep only the persistent intersection of sticky header/footer across frames
-            _stickyHeaderHeight = Math.Min(_stickyHeaderHeight, detectedTop);
-            _stickyFooterHeight = Math.Min(_stickyFooterHeight, detectedBottom);
-            if (_stickyFooterHeight > 0)
+            var mad = BandMAD(prevFP, currFP, templateStart, templateStart - dy, templateH);
+            if (mad < 16.0)
+                candidates.Add((dy, mad));
+        }
+
+        if (candidates.Count == 0)
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        candidates.Sort((a, b) => a.Mad.CompareTo(b.Mad));
+
+        var bestDownDy = 0;
+        var bestFullDownMAD = double.MaxValue;
+        var topCount = Math.Min(5, candidates.Count);
+        for (var i = 0; i < topCount; i++)
+        {
+            var cand = candidates[i];
+            var overlapH = scrollH - cand.Dy;
+            if (overlapH < 16) continue;
+
+            var fullMAD = BandMAD(prevFP, currFP, scrollTop + cand.Dy, scrollTop, overlapH);
+            if (fullMAD < bestFullDownMAD)
             {
-                _stickyFooterStrip?.Dispose();
-                _stickyFooterStrip = SliceRows(frame, _frameHeight - _stickyFooterHeight, _stickyFooterHeight);
+                bestFullDownMAD = fullMAD;
+                bestDownDy = cand.Dy;
             }
         }
 
-        var contentTop = _stickyHeaderHeight;
-        var contentBottom = _frameHeight - _stickyFooterHeight;
-        var contentHeight = contentBottom - contentTop;
-        if (contentHeight < 40)
-            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+        var zeroFullMAD = BandMAD(prevFP, currFP, scrollTop, scrollTop, scrollH);
 
-        // 3. Find downward scroll delta: content rows [contentTop + delta .. contentBottom] of prevFrame
-        //    match content rows [contentTop .. contentBottom - delta] of currFrame.
-        var bestDelta = FindDownwardScrollDelta(_lastFrame, frame, prevLuma, currLuma, contentTop, contentBottom);
-        if (bestDelta <= 4)
-            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
-
-        // Clamp appended strip to height cap
-        var footerReserve = _stickyFooterStrip?.Height ?? 0;
-        var remainingBudget = Math.Max(0, MaxStitchedHeight - _totalHeight - footerReserve);
-        if (remainingBudget <= 0)
-            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, true, 0);
-
-        var appendHeight = Math.Min(bestDelta, remainingBudget);
-        var appendStartY = contentBottom - bestDelta;
-        if (appendStartY < contentTop)
+        // Symmetrically verify best upward shift over full overlap so upward scrolling is cleanly ignored
+        var upTemplateStart = scrollTop + Math.Max(4, (scrollH - templateH) * 18 / 100);
+        var maxUpShift = Math.Min(scrollBottom - (upTemplateStart + templateH), scrollH - 16);
+        var bestFullUpMAD = double.MaxValue;
+        if (maxUpShift >= minShift)
         {
-            appendStartY = contentTop;
-            appendHeight = Math.Min(contentHeight, remainingBudget);
+            var upBestDy = 0;
+            var upBestTplMAD = double.MaxValue;
+            for (var dy = minShift; dy <= maxUpShift; dy++)
+            {
+                var mad = BandMAD(prevFP, currFP, upTemplateStart, upTemplateStart + dy, templateH);
+                if (mad < upBestTplMAD)
+                {
+                    upBestTplMAD = mad;
+                    upBestDy = dy;
+                }
+            }
+            if (upBestDy >= minShift && upBestTplMAD < 16.0)
+            {
+                var upOverlapH = scrollH - upBestDy;
+                if (upOverlapH >= 16)
+                    bestFullUpMAD = BandMAD(prevFP, currFP, scrollTop, scrollTop + upBestDy, upOverlapH);
+            }
         }
 
-        var strip = SliceRows(frame, appendStartY, appendHeight);
-        _strips.Add(new StripEntry(strip));
-        _totalHeight += appendHeight;
+        // Accept downward shift only when confident, clearly better than zero-shift, and not beaten by upward shift
+        if (bestDownDy < minShift || bestFullDownMAD >= 11.5 || bestFullDownMAD >= zeroFullMAD * 0.78)
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        if (bestFullUpMAD + 0.5 < bestFullDownMAD)
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        if (bestFullDownMAD > 1.8 && bestFullUpMAD <= bestFullDownMAD * 1.15)
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, LimitReached, 0);
+
+        var dyPx = bestDownDy * currFP.VStep;
+        var detectedBottomPx = stickyBottom == 0
+            ? _frameHeight
+            : Math.Min(_frameHeight, scrollBottom * currFP.VStep);
+
+        var effectiveBottom = _hasStartedScrolling ? _lockedScrollBottomPx : Math.Max(32, detectedBottomPx);
+        var footerH = Math.Max(0, _frameHeight - effectiveBottom);
+        var maxBodyHeight = Math.Max(1, MaxStitchedHeight - footerH);
+
+        var tentativeBodyHeight = _hasStartedScrolling
+            ? _accumulatedBodyHeight
+            : Math.Min(_accumulatedBodyHeight, effectiveBottom);
+        var remainingBody = maxBodyHeight - tentativeBodyHeight;
+        if (remainingBody <= 0)
+        {
+            _isLimitReached = true;
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, true, 0);
+        }
+
+        var clampedDy = Math.Min(dyPx, effectiveBottom);
+        var stripH = Math.Min(clampedDy, remainingBody);
+        if (stripH <= 0)
+        {
+            _isLimitReached = true;
+            return new StitchAppendResult(false, TotalHeight, _acceptedFrames, true, 0);
+        }
+
+        var cropOriginY = Math.Max(0, effectiveBottom - clampedDy);
+        var newStrip = SliceRows(frame, cropOriginY, stripH);
+
+        // Trim sticky footer from first strip cleanly only once downward scrolling begins
+        if (!_hasStartedScrolling)
+        {
+            _lockedScrollBottomPx = effectiveBottom;
+            if (footerH > 0 && _strips.Count == 1 && _strips[0].Bitmap.Height > effectiveBottom)
+            {
+                var trimmedFirst = SliceRows(_strips[0].Bitmap, 0, effectiveBottom);
+                _strips[0].Dispose();
+                _strips[0] = new StripEntry(trimmedFirst);
+                _accumulatedBodyHeight = trimmedFirst.Height;
+            }
+            _hasStartedScrolling = true;
+        }
+
+        _strips.Add(new StripEntry(newStrip));
+        _accumulatedBodyHeight += newStrip.Height;
+
+        _lastFooterStrip?.Dispose();
+        _lastFooterStrip = footerH > 0 ? SliceRows(frame, effectiveBottom, footerH) : null;
+
+        _prevFingerprint = currFP;
         _acceptedFrames++;
 
-        _lastFrame.Dispose();
-        _lastFrame = frame.Copy();
+        if (_accumulatedBodyHeight >= maxBodyHeight || _acceptedFrames >= MaxStitchedFrames)
+            _isLimitReached = true;
 
-        return new StitchAppendResult(true, TotalHeight, _acceptedFrames, LimitReached, bestDelta);
+        return new StitchAppendResult(true, TotalHeight, _acceptedFrames, _isLimitReached, dyPx);
     }
 
     public SKBitmap? BuildStitchedBitmap()
     {
         if (_strips.Count == 0 || _frameWidth <= 0)
             return null;
+
+        if (!_hasStartedScrolling || _strips.Count == 1)
+            return _strips[0].Bitmap.Copy();
 
         var finalHeight = Math.Min(MaxStitchedHeight, TotalHeight);
         if (finalHeight <= 0)
@@ -170,241 +313,94 @@ public sealed class ImageStitcher : IDisposable
             y += drawH;
         }
 
-        if (_stickyFooterStrip is not null && y < finalHeight)
+        if (_lastFooterStrip is not null && y < finalHeight)
         {
-            var drawH = Math.Min(_stickyFooterStrip.Height, finalHeight - y);
+            var drawH = Math.Min(_lastFooterStrip.Height, finalHeight - y);
             if (drawH > 0)
-                canvas.DrawBitmap(_stickyFooterStrip, new SKRect(0, 0, _frameWidth, drawH), new SKRect(0, y, _frameWidth, y + drawH));
+                canvas.DrawBitmap(_lastFooterStrip, new SKRect(0, 0, _frameWidth, drawH), new SKRect(0, y, _frameWidth, y + drawH));
         }
 
         canvas.Flush();
         return output;
     }
 
-    private static int FindDownwardScrollDelta(
-        SKBitmap prev,
-        SKBitmap curr,
-        byte[][] prevRows,
-        byte[][] currRows,
-        int contentTop,
-        int contentBottom)
+    private static GrayFingerprint MakeFingerprint(SKBitmap bitmap)
     {
-        var contentH = contentBottom - contentTop;
-        var minDelta = Math.Max(6, contentH / 80);
-        // Support fast scroll steps up to 78% of viewport height while maintaining >= 22% overlap
-        var maxDelta = (int)(contentH * 0.78);
-        var minOverlap = Math.Max(24, contentH - maxDelta);
-        if (minDelta >= maxDelta) return 0;
+        // Keep exact 1px vertical resolution up to 1400px (covers 1080p/1440p windows without quantization jitter)
+        var vStep = bitmap.Height > 1400 ? 2 : 1;
+        var fpW = Math.Min(128, Math.Max(16, bitmap.Width));
+        var fpH = Math.Max(16, bitmap.Height / vStep);
 
-        // Coarse pass (step 2) over row signatures for full overlap region
-        var bestDelta = 0;
-        var bestScore = double.MaxValue;
-        var zeroShiftScore = EvaluateOverlapScore(prevRows, currRows, contentTop, contentBottom, 0);
+        // Exclude rightmost ~8% of columns (at least 4 cols when fpW >= 48) so Windows vertical scrollbars
+        // never corrupt static-row detection or overlap template matching.
+        var scrollbarTrim = fpW >= 48 ? Math.Max(4, fpW * 8 / 100) : 0;
+        var activeCols = Math.Max(12, fpW - scrollbarTrim);
 
-        for (var delta = minDelta; delta <= maxDelta; delta += 2)
+        // Downsample directly to compact BGRA surface using Skia box/bilinear filtering (fast & ClearType-smooth)
+        var smallInfo = new SKImageInfo(fpW, fpH, SKColorType.Bgra8888, SKAlphaType.Opaque, SKColorSpace.CreateSrgb());
+        using var small = new SKBitmap(smallInfo);
+        using (var canvas = new SKCanvas(small))
         {
-            var overlap = contentH - delta;
-            if (overlap < minOverlap) break;
-
-            var score = EvaluateOverlapScore(prevRows, currRows, contentTop, contentBottom, delta);
-            if (score < bestScore)
-            {
-                bestScore = score;
-                bestDelta = delta;
-            }
+            canvas.Clear(SKColors.White);
+            using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low };
+            canvas.DrawBitmap(bitmap, new SKRect(0, 0, bitmap.Width, bitmap.Height), new SKRect(0, 0, fpW, fpH), paint);
+            canvas.Flush();
         }
 
-        if (bestDelta == 0) return 0;
-
-        // Fine pass (+/- 3 px) around bestDelta using full signature rows
-        var refinedDelta = bestDelta;
-        var refinedScore = bestScore;
-        for (var d = Math.Max(minDelta, bestDelta - 3); d <= Math.Min(maxDelta, bestDelta + 3); d++)
+        var gray = new byte[fpW * fpH];
+        var srcBytes = small.Bytes;
+        for (var i = 0; i < gray.Length; i++)
         {
-            var score = EvaluateOverlapScore(prevRows, currRows, contentTop, contentBottom, d);
-            if (score < refinedScore)
-            {
-                refinedScore = score;
-                refinedDelta = d;
-            }
+            var o = i * 4;
+            // BGRA8888: [0]=B, [1]=G, [2]=R
+            gray[i] = (byte)((srcBytes[o + 2] * 77 + srcBytes[o + 1] * 150 + srcBytes[o] * 29) >> 8);
         }
 
-        // Also check upward scroll: if upward scroll matches strictly better than downward, reject!
-        var bestUpScore = double.MaxValue;
-        for (var delta = minDelta; delta <= maxDelta; delta += 4)
-        {
-            var upScore = EvaluateUpwardOverlapScore(prevRows, currRows, contentTop, contentBottom, delta);
-            if (upScore < bestUpScore)
-                bestUpScore = upScore;
-        }
-
-        if (bestUpScore + 1.5 < refinedScore)
-            return 0;
-
-        // Require genuinely good visual match & strictly better than static (delta=0)
-        if (refinedScore > 14.0 || refinedScore > zeroShiftScore * 0.78)
-            return 0;
-
-        // Final 2D pixel confirmation on sampled overlap strips to prevent false match on blank white pages
-        if (!VerifyOverlapPixels(prev, curr, contentTop, contentBottom, refinedDelta))
-            return 0;
-
-        return refinedDelta;
+        return new GrayFingerprint(fpW, fpH, vStep, activeCols, gray);
     }
 
-    private static double EvaluateOverlapScore(
-        byte[][] prevRows,
-        byte[][] currRows,
-        int contentTop,
-        int contentBottom,
-        int delta)
+    /// <summary>
+    /// Tolerates up to 8% outlier columns (e.g., mouse cursor hovering over a sticky navbar/footer)
+    /// while requiring >= 92% of active columns to remain virtually unchanged.
+    /// </summary>
+    private static bool IsStaticRow(GrayFingerprint a, GrayFingerprint b, int row)
     {
-        var overlap = (contentBottom - contentTop) - delta;
-        if (overlap <= 0) return double.MaxValue;
+        var cols = a.ActiveColumns;
+        var off = row * a.Width;
+        var changedCount = 0;
+        var maxOutliers = Math.Max(1, cols * 8 / 100);
+        for (var x = 0; x < cols; x++)
+        {
+            if (Math.Abs(a.Pixels[off + x] - b.Pixels[off + x]) > 4)
+            {
+                changedCount++;
+                if (changedCount > maxOutliers)
+                    return false;
+            }
+        }
+        return true;
+    }
 
-        var stride = Math.Max(1, overlap / 48);
+    private static double BandMAD(GrayFingerprint a, GrayFingerprint b, int rowStartA, int rowStartB, int rowCount)
+    {
+        var w = a.Width;
+        var cols = a.ActiveColumns;
+        var rStep = rowCount > 60 ? 2 : 1;
         long sum = 0;
-        long count = 0;
-        var cols = prevRows[0].Length;
-
-        for (var offset = 0; offset < overlap; offset += stride)
-        {
-            var pRow = prevRows[contentTop + delta + offset];
-            var cRow = currRows[contentTop + offset];
-            for (var c = 0; c < cols; c++)
-            {
-                sum += Math.Abs(pRow[c] - cRow[c]);
-            }
-            count += cols;
-        }
-        return count == 0 ? double.MaxValue : (double)sum / count;
-    }
-
-    private static double EvaluateUpwardOverlapScore(
-        byte[][] prevRows,
-        byte[][] currRows,
-        int contentTop,
-        int contentBottom,
-        int delta)
-    {
-        var overlap = (contentBottom - contentTop) - delta;
-        if (overlap <= 0) return double.MaxValue;
-
-        var stride = Math.Max(1, overlap / 36);
-        long sum = 0;
-        long count = 0;
-        var cols = prevRows[0].Length;
-
-        for (var offset = 0; offset < overlap; offset += stride)
-        {
-            var pRow = prevRows[contentTop + offset];
-            var cRow = currRows[contentTop + delta + offset];
-            for (var c = 0; c < cols; c++)
-            {
-                sum += Math.Abs(pRow[c] - cRow[c]);
-            }
-            count += cols;
-        }
-        return count == 0 ? double.MaxValue : (double)sum / count;
-    }
-
-    private static bool VerifyOverlapPixels(
-        SKBitmap prev,
-        SKBitmap curr,
-        int contentTop,
-        int contentBottom,
-        int delta)
-    {
-        var overlap = (contentBottom - contentTop) - delta;
-        if (overlap < 12) return false;
-
-        var rowStep = Math.Max(1, overlap / 18);
-        var colStep = Math.Max(1, prev.Width / 48);
-        long diffSum = 0;
         long samples = 0;
 
-        for (var offset = 0; offset < overlap; offset += rowStep)
+        for (var r = 0; r < rowCount; r += rStep)
         {
-            var py = contentTop + delta + offset;
-            var cy = contentTop + offset;
-            for (var x = 0; x < prev.Width; x += colStep)
+            var offA = (rowStartA + r) * w;
+            var offB = (rowStartB + r) * w;
+            for (var x = 0; x < cols; x += 2)
             {
-                var p = prev.GetPixel(x, py);
-                var c = curr.GetPixel(x, cy);
-                diffSum += Math.Abs(p.Red - c.Red) + Math.Abs(p.Green - c.Green) + Math.Abs(p.Blue - c.Blue);
-                samples += 3;
+                sum += Math.Abs(a.Pixels[offA + x] - b.Pixels[offB + x]);
+                samples++;
             }
         }
 
-        return samples > 0 && ((double)diffSum / samples) <= 15.0;
-    }
-
-    private static int DetectStickyHeader(byte[][] prevRows, byte[][] currRows, int height)
-    {
-        var maxHeader = Math.Min(height / 3, 260);
-        var y = 0;
-        while (y < maxHeader && RowDiff(prevRows[y], currRows[y]) < 2.2)
-            y++;
-        // Ignore tiny 1-3 px accidental borders; only count meaningful sticky header (>= 12 px)
-        return y >= 12 ? y : 0;
-    }
-
-    private static int DetectStickyFooter(byte[][] prevRows, byte[][] currRows, int height)
-    {
-        var maxFooter = Math.Min(height / 3, 240);
-        var count = 0;
-        while (count < maxFooter)
-        {
-            var y = height - 1 - count;
-            if (RowDiff(prevRows[y], currRows[y]) >= 2.2) break;
-            count++;
-        }
-        return count >= 12 ? count : 0;
-    }
-
-    private static byte[][] ComputeRowSignatures(SKBitmap bitmap)
-    {
-        const int sampleCols = 64;
-        var w = bitmap.Width;
-        var h = bitmap.Height;
-        var rows = new byte[h][];
-        var cols = Math.Min(sampleCols, w);
-
-        var pixels = bitmap.Pixels;
-        for (var y = 0; y < h; y++)
-        {
-            var sig = new byte[cols];
-            var rowOffset = y * w;
-            for (var i = 0; i < cols; i++)
-            {
-                var x = (int)((long)i * (w - 1) / Math.Max(1, cols - 1));
-                var c = pixels[rowOffset + x];
-                sig[i] = (byte)((c.Red * 77 + c.Green * 150 + c.Blue * 29) >> 8);
-            }
-            rows[y] = sig;
-        }
-        return rows;
-    }
-
-    private static double RowDiff(byte[] a, byte[] b)
-    {
-        long sum = 0;
-        for (var i = 0; i < a.Length; i++)
-            sum += Math.Abs(a[i] - b[i]);
-        return (double)sum / Math.Max(1, a.Length);
-    }
-
-    private static double ComputeMeanRowDiff(byte[][] a, byte[][] b, int startY, int endY)
-    {
-        var step = Math.Max(1, (endY - startY) / 40);
-        double sum = 0;
-        int count = 0;
-        for (var y = startY; y < endY; y += step)
-        {
-            sum += RowDiff(a[y], b[y]);
-            count++;
-        }
-        return count == 0 ? 0 : sum / count;
+        return samples == 0 ? 255.0 : (double)sum / samples;
     }
 
     private static SKBitmap SliceRows(SKBitmap source, int startY, int height)
@@ -424,9 +420,8 @@ public sealed class ImageStitcher : IDisposable
     {
         foreach (var s in _strips) s.Dispose();
         _strips.Clear();
-        _lastFrame?.Dispose();
-        _lastFrame = null;
-        _stickyFooterStrip?.Dispose();
-        _stickyFooterStrip = null;
+        _prevFingerprint = null;
+        _lastFooterStrip?.Dispose();
+        _lastFooterStrip = null;
     }
 }
