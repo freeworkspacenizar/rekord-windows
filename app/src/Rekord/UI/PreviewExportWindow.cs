@@ -176,6 +176,7 @@ public sealed class PreviewExportWindow : Window
         _playPauseBtn.Background = new SolidColorBrush(Color.FromArgb(35, 255, 255, 255));
         _playPauseBtn.BorderThickness = new Thickness(0);
         _playPauseBtn.Cursor = Cursors.Hand;
+        _playPauseBtn.Style = StudioUi.CreateButtonStyle(cornerRadius: 6);
         _playPauseBtn.Click += (_, _) => TogglePlayPause();
         trimHeader.Children.Add(_playPauseBtn);
 
@@ -310,9 +311,10 @@ public sealed class PreviewExportWindow : Window
         _exportPrimaryBtn = new Button
         {
             Foreground = Brushes.White,
-            Background = new SolidColorBrush(Color.FromRgb(245, 69, 61)),
+            Background = new SolidColorBrush(StudioUi.RekordCrimson),
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
+            Style = StudioUi.CreateButtonStyle(cornerRadius: 7),
             Padding = new Thickness(10, 9, 10, 9),
             BorderThickness = new Thickness(0),
             Cursor = Cursors.Hand,
@@ -344,9 +346,11 @@ public sealed class PreviewExportWindow : Window
             Foreground = new SolidColorBrush(Color.FromArgb(165, 255, 255, 255)),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
+            Padding = new Thickness(8, 4, 8, 4),
             FontSize = 11.5,
             Cursor = Cursors.Hand,
-            HorizontalAlignment = HorizontalAlignment.Center
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
         };
         _cancelDiscardBtn.Click += (_, _) =>
         {
@@ -509,7 +513,8 @@ public sealed class PreviewExportWindow : Window
                 Padding = new Thickness(10, 6, 10, 6),
                 Margin = new Thickness(0, 0, 0, 6),
                 BorderThickness = new Thickness(1),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                Style = StudioUi.CreateButtonStyle(cornerRadius: 7)
             };
             cardBtn.Click += (_, _) => { _quality = captured; UpdateInspectorUI(); };
             inspector.Children.Add(cardBtn);
@@ -801,12 +806,13 @@ public sealed class PreviewExportWindow : Window
         Padding = new Thickness(4, 5, 4, 5),
         Margin = new Thickness(2, 0, 2, 0),
         BorderThickness = new Thickness(0),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
     };
 
     private static void StyleSegment(Button btn, bool active)
     {
-        btn.Background = new SolidColorBrush(active ? Color.FromRgb(245, 69, 61) : Color.FromArgb(24, 255, 255, 255));
+        btn.Background = new SolidColorBrush(active ? StudioUi.RekordCrimson : Color.FromArgb(24, 255, 255, 255));
         btn.Foreground = new SolidColorBrush(active ? Colors.White : Color.FromArgb(200, 255, 255, 255));
     }
 
@@ -815,22 +821,25 @@ public sealed class PreviewExportWindow : Window
         Content = text,
         Foreground = Brushes.White,
         Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
+        BorderBrush = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
+        BorderThickness = new Thickness(1),
         FontSize = 12,
         FontWeight = FontWeights.Medium,
         Padding = new Thickness(6, 7, 6, 7),
-        BorderThickness = new Thickness(0),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 7)
     };
 
     private static Button MakeSmallBtn(string text) => new()
     {
         Content = text,
         Foreground = Brushes.White,
-        Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+        Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
         FontSize = 11,
         Padding = new Thickness(8, 3, 8, 3),
         BorderThickness = new Thickness(0),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 5)
     };
 }
 

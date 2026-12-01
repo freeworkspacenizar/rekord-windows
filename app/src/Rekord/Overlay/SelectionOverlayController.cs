@@ -12,6 +12,7 @@ using System.Windows.Shapes;
 using Rekord.Capture;
 using Rekord.Native;
 using Rekord.SystemServices;
+using Rekord.UI;
 using RekordCore;
 using CaptureMode = RekordCore.CaptureMode;
 
@@ -148,8 +149,10 @@ public sealed class SelectionOverlayController
         if (_scrollStatusLabel is not null)
         {
             _scrollStatusLabel.Text = limitReached
-                ? $"Batas 25.000 px ({frames}f)"
-                : $"{totalHeight:N0} px · {frames}f";
+                ? $"Batas 25.000 px · {frames}f"
+                : (frames <= 1
+                    ? $"Scroll ke bawah… ({totalHeight:N0} px)"
+                    : $"{totalHeight:N0} px · {frames}f");
         }
         if (_statusDot is not null && Mode == OverlayMode.Scrolling)
         {
@@ -292,6 +295,7 @@ public sealed class SelectionOverlayController
                     var hwnd = new WindowInteropHelper(strip).Handle;
                     Win32Interop.HideFromAltTab(hwnd, noActivate: true);
                     Win32Interop.SetClickThrough(hwnd, true);
+                    Win32Interop.SetExcludeFromCapture(hwnd, true);
                 };
                 _borderStrips[i] = strip;
                 strip.Show();
@@ -400,6 +404,7 @@ public sealed class SelectionOverlayController
         {
             var hwnd = new WindowInteropHelper(overlay).Handle;
             Win32Interop.HideFromAltTab(hwnd, noActivate: false);
+            Win32Interop.SetExcludeFromCapture(hwnd, true);
         };
 
         overlay.KeyDown += (_, e) =>
@@ -456,6 +461,7 @@ public sealed class SelectionOverlayController
         {
             var hwnd = new WindowInteropHelper(toolbar).Handle;
             Win32Interop.HideFromAltTab(hwnd, noActivate: true);
+            Win32Interop.SetExcludeFromCapture(hwnd, true);
         };
 
         _overlayWindow = overlay;
@@ -512,15 +518,20 @@ public sealed class SelectionOverlayController
             var capturedMode = mode;
             var isSelected = CurrentCaptureMode == mode;
             var accent = mode == CaptureMode.Record
-                ? Color.FromArgb(140, 245, 74, 69)
-                : Color.FromArgb(135, 71, 161, 255);
-            var label = mode switch
+                ? Color.FromArgb(145, 245, 74, 69)
+                : Color.FromArgb(140, 71, 161, 255);
+            var (label, iconPath, filled) = mode switch
             {
-                CaptureMode.Screenshot => "📷 Shot",
-                CaptureMode.Scroll => "↕ Scroll",
-                _ => "● Rekam"
+                CaptureMode.Screenshot => ("Shot", StudioUi.Icons.Camera, false),
+                CaptureMode.Scroll => ("Scroll", StudioUi.Icons.Scroll, false),
+                _ => ("Rekam", StudioUi.Icons.RecordDot, true)
             };
-            var mBtn = CreatePillButton(label, isActive: isSelected, activeColor: accent);
+            var iconFg = isSelected ? Colors.White : Color.FromArgb(200, 255, 255, 255);
+            var mBtn = CreatePillButtonContent(
+                StudioUi.MakeIconLabel(iconPath, label, iconFg, filled ? 9.5 : 12.5, filled),
+                isActive: isSelected,
+                activeColor: accent
+            );
             mBtn.Margin = new Thickness(1.5, 0, 1.5, 0);
             mBtn.Click += (_, _) => SetCaptureMode(capturedMode);
             _modeButtons[mode] = mBtn;
@@ -604,13 +615,16 @@ public sealed class SelectionOverlayController
         }
 
         // Primary Action CTA
-        var (ctaText, ctaColor) = CurrentCaptureMode switch
+        var (ctaText, ctaIcon, ctaFilled, ctaColor) = CurrentCaptureMode switch
         {
-            CaptureMode.Screenshot => ("📷 Ambil", Color.FromRgb(56, 152, 255)),
-            CaptureMode.Scroll => ("↕ Mulai Scroll", Color.FromRgb(56, 152, 255)),
-            _ => ("● Record", Color.FromRgb(245, 64, 56))
+            CaptureMode.Screenshot => ("Ambil", StudioUi.Icons.Camera, false, Color.FromRgb(56, 152, 255)),
+            CaptureMode.Scroll => ("Mulai Scroll", StudioUi.Icons.Scroll, false, Color.FromRgb(56, 152, 255)),
+            _ => ("Record", StudioUi.Icons.RecordDot, true, Color.FromRgb(245, 64, 56))
         };
-        var primaryBtn = CreateAccentButton(ctaText, ctaColor);
+        var primaryBtn = CreateAccentButtonContent(
+            StudioUi.MakeIconLabel(ctaIcon, ctaText, Colors.White, ctaFilled ? 10 : 13, ctaFilled),
+            ctaColor
+        );
         primaryBtn.Margin = new Thickness(2, 0, 6, 0);
         primaryBtn.Click += (_, _) => TriggerPrimarySelectionAction();
         root.Children.Add(primaryBtn);
@@ -648,12 +662,19 @@ public sealed class SelectionOverlayController
 
         root.Children.Add(CreateSeparator());
 
-        var doneBtn = CreateAccentButton("✓ Selesai & Jahit", Color.FromRgb(56, 152, 255));
+        var doneBtn = CreateAccentButtonContent(
+            StudioUi.MakeIconLabel(StudioUi.Icons.Check, "Selesai & Jahit", Colors.White, 13),
+            Color.FromRgb(56, 152, 255)
+        );
         doneBtn.Margin = new Thickness(0, 0, 6, 0);
         doneBtn.Click += (_, _) => FinishScrollRequested?.Invoke();
         root.Children.Add(doneBtn);
 
-        var cancelBtn = CreatePillButton("✕ Batal", isActive: false, subtleBg: true);
+        var cancelBtn = CreatePillButtonContent(
+            StudioUi.MakeIconLabel(StudioUi.Icons.Close, "Batal", Color.FromArgb(220, 255, 255, 255), 11),
+            isActive: false,
+            subtleBg: true
+        );
         cancelBtn.ToolTip = "Batal Scrolling Capture (Esc)";
         cancelBtn.Click += (_, _) => CancelRequested?.Invoke();
         root.Children.Add(cancelBtn);
@@ -856,7 +877,10 @@ public sealed class SelectionOverlayController
         VerticalAlignment = VerticalAlignment.Center
     };
 
-    private static Button CreatePillButton(string text, bool isActive, bool subtleBg = false, Color? activeColor = null)
+    private static Button CreatePillButton(string text, bool isActive, bool subtleBg = false, Color? activeColor = null) =>
+        CreatePillButtonContent(text, isActive, subtleBg, activeColor);
+
+    private static Button CreatePillButtonContent(object content, bool isActive, bool subtleBg = false, Color? activeColor = null)
     {
         var bg = isActive
             ? (activeColor ?? Color.FromArgb(70, 255, 255, 255))
@@ -864,29 +888,32 @@ public sealed class SelectionOverlayController
 
         return new Button
         {
-            Content = text,
+            Content = content,
             FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(isActive || subtleBg ? Colors.White : Color.FromArgb(190, 255, 255, 255)),
             Background = new SolidColorBrush(bg),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(9, 4, 9, 4),
+            Padding = new Thickness(8, 4, 8, 4),
             Cursor = Cursors.Hand,
-            Style = CreateFlatButtonStyle()
+            Style = StudioUi.CreateButtonStyle(cornerRadius: 14)
         };
     }
 
-    private static Button CreateAccentButton(string text, Color bg) => new()
+    private static Button CreateAccentButton(string text, Color bg) =>
+        CreateAccentButtonContent(text, bg);
+
+    private static Button CreateAccentButtonContent(object content, Color bg) => new()
     {
-        Content = text,
+        Content = content,
         FontSize = 12,
         FontWeight = FontWeights.SemiBold,
         Foreground = Brushes.White,
         Background = new SolidColorBrush(bg),
         BorderThickness = new Thickness(0),
-        Padding = new Thickness(13, 5, 13, 5),
+        Padding = new Thickness(12, 5, 12, 5),
         Cursor = Cursors.Hand,
-        Style = CreateFlatButtonStyle()
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 14)
     };
 
     private static Style CreateFlatButtonStyle()

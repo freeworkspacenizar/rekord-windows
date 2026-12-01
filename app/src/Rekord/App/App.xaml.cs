@@ -17,7 +17,7 @@ public partial class RekordApplication : Application
         if (!isFirstInstance)
         {
             MessageBox.Show(
-                "Rekord sudah berjalan di System Tray.\nTekan Ctrl+Shift+6 atau klik ikon Rekord di pojok kanan bawah.",
+                "Rekord sudah berjalan di System Tray.\nTekan Ctrl+Shift+7 (Screenshot), Ctrl+Shift+6 (Rekam), atau klik ikon Rekord di pojok kanan bawah.",
                 "Rekord",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information

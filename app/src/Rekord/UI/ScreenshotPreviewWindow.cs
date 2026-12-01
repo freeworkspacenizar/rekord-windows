@@ -56,9 +56,12 @@ public sealed class ScreenshotPreviewWindow : Window
     private readonly TextBlock _cornerValueLabel;
     private readonly CheckBox _shadowCheck;
     private readonly TextBlock _estimateLabel;
+    private readonly Border _statusBanner;
     private readonly TextBlock _statusMessageLabel;
+    private readonly Button _revealSavedBtn;
     private readonly Button _copyBtn;
     private readonly Button _saveBtn;
+    private string? _lastSavedPath;
 
     private ScreenshotFormat _selectedFormat;
     private int _selectedQuality;
@@ -114,17 +117,17 @@ public sealed class ScreenshotPreviewWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 6, 12, 6)
         };
-        _deleteSelBtn = MakeToolChip("🗑 Hapus", isActive: false);
+        _deleteSelBtn = MakeToolChipContent(StudioUi.MakeIconLabel(StudioUi.Icons.Trash, "Hapus", Colors.White, 12.5), isActive: false);
         _deleteSelBtn.Visibility = Visibility.Collapsed;
         _deleteSelBtn.Click += (_, _) => _canvas.DeleteSelected();
         rightHistory.Children.Add(_deleteSelBtn);
 
-        _undoBtn = MakeToolChip("↶ Undo", isActive: false);
+        _undoBtn = MakeToolChipContent(StudioUi.MakeIconLabel(StudioUi.Icons.Undo, "Undo", Colors.White, 12.5), isActive: false);
         _undoBtn.ToolTip = "Undo (Ctrl+Z)";
         _undoBtn.Click += (_, _) => _document.Undo();
         rightHistory.Children.Add(_undoBtn);
 
-        _redoBtn = MakeToolChip("↷ Redo", isActive: false);
+        _redoBtn = MakeToolChipContent(StudioUi.MakeIconLabel(StudioUi.Icons.Redo, "Redo", Colors.White, 12.5), isActive: false);
         _redoBtn.ToolTip = "Redo (Ctrl+Y)";
         _redoBtn.Click += (_, _) => _document.Redo();
         rightHistory.Children.Add(_redoBtn);
@@ -149,25 +152,27 @@ public sealed class ScreenshotPreviewWindow : Window
             Margin = new Thickness(12, 6, 8, 6)
         };
 
-        var toolSpecs = new (AnnotationTool Tool, string Label)[]
+        var toolSpecs = new (AnnotationTool Tool, string Label, string? IconPath)[]
         {
-            (AnnotationTool.Select, "↖ Pilih"),
-            (AnnotationTool.Crop, "✂ Crop"),
-            (AnnotationTool.Arrow, "↗ Panah"),
-            (AnnotationTool.Rectangle, "▭ Kotak"),
-            (AnnotationTool.Ellipse, "◯ Elips"),
-            (AnnotationTool.Freehand, "✎ Pena"),
-            (AnnotationTool.Highlighter, "🖍 Stabilo"),
-            (AnnotationTool.Text, "T Teks"),
-            (AnnotationTool.NumberedStep, "① Step"),
-            (AnnotationTool.Blur, "◔ Blur"),
-            (AnnotationTool.Pixelate, "▦ Pixel")
+            (AnnotationTool.Select, "Pilih", StudioUi.Icons.Select),
+            (AnnotationTool.Crop, "Crop", StudioUi.Icons.Crop),
+            (AnnotationTool.Arrow, "Panah", StudioUi.Icons.Arrow),
+            (AnnotationTool.Rectangle, "Kotak", StudioUi.Icons.Rect),
+            (AnnotationTool.Ellipse, "Elips", StudioUi.Icons.Ellipse),
+            (AnnotationTool.Freehand, "Pena", StudioUi.Icons.Pen),
+            (AnnotationTool.Highlighter, "Stabilo", StudioUi.Icons.Highlighter),
+            (AnnotationTool.Text, "T Teks", null),
+            (AnnotationTool.NumberedStep, "① Step", null),
+            (AnnotationTool.Blur, "Blur", StudioUi.Icons.Blur),
+            (AnnotationTool.Pixelate, "Pixel", StudioUi.Icons.Pixel)
         };
 
-        foreach (var (tool, label) in toolSpecs)
+        foreach (var (tool, label, iconPath) in toolSpecs)
         {
             var capturedTool = tool;
-            var btn = MakeToolChip(label, isActive: tool == _canvas.ActiveTool);
+            var btn = iconPath is not null
+                ? MakeToolChipContent(StudioUi.MakeIconLabel(iconPath, label, Colors.White, 12.5), isActive: tool == _canvas.ActiveTool)
+                : MakeToolChip(label, isActive: tool == _canvas.ActiveTool);
             btn.Click += (_, _) => SelectTool(capturedTool);
             _toolButtons[tool] = btn;
             toolsStack.Children.Add(btn);
@@ -175,19 +180,20 @@ public sealed class ScreenshotPreviewWindow : Window
 
         toolsStack.Children.Add(MakeVerticalRule());
 
-        // Color swatches
+        // Color swatches (circular dark-studio buttons without Aero hover glitch)
         foreach (var color in AnnotationColor.Palette)
         {
             var capturedColor = color;
             var sw = new Button
             {
-                Width = 18,
-                Height = 18,
+                Width = 19,
+                Height = 19,
                 Margin = new Thickness(2.5, 0, 2.5, 0),
                 Cursor = Cursors.Hand,
                 Background = new SolidColorBrush(Color.FromRgb(color.R, color.G, color.B)),
                 BorderBrush = color == _canvas.ActiveColor ? Brushes.White : new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
-                BorderThickness = new Thickness(color == _canvas.ActiveColor ? 2 : 1)
+                BorderThickness = new Thickness(color == _canvas.ActiveColor ? 2 : 1),
+                Style = StudioUi.CreateButtonStyle(cornerRadius: 9.5)
             };
             sw.Click += (_, _) => SelectColor(capturedColor);
             _swatchButtons[color] = sw;
@@ -327,23 +333,46 @@ public sealed class ScreenshotPreviewWindow : Window
         {
             FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
-            Foreground = new SolidColorBrush(Color.FromRgb(125, 211, 252)),
+            Foreground = new SolidColorBrush(StudioUi.SuccessGreen)
+        };
+        _revealSavedBtn = MakeSubtleButton("Buka di Explorer");
+        _revealSavedBtn.FontSize = 11;
+        _revealSavedBtn.Padding = new Thickness(8, 4, 8, 4);
+        _revealSavedBtn.Margin = new Thickness(0, 6, 0, 0);
+        _revealSavedBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        _revealSavedBtn.Visibility = Visibility.Collapsed;
+        _revealSavedBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_lastSavedPath))
+                AppCoordinator.RevealInExplorer(_lastSavedPath);
+        };
+        var statusInner = new StackPanel();
+        statusInner.Children.Add(_statusMessageLabel);
+        statusInner.Children.Add(_revealSavedBtn);
+        _statusBanner = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Background = new SolidColorBrush(Color.FromArgb(20, 74, 222, 128)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(55, 74, 222, 128)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(9, 7, 9, 7),
             Margin = new Thickness(0, 0, 0, 8),
+            Child = statusInner,
             Visibility = Visibility.Collapsed
         };
-        footerStack.Children.Add(_statusMessageLabel);
+        footerStack.Children.Add(_statusBanner);
 
         var primaryBtnRow = new Grid();
         primaryBtnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         primaryBtnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
         primaryBtnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) });
 
-        _copyBtn = MakeSubtleButton("❐ Copy");
+        _copyBtn = MakeSubtleButtonContent(StudioUi.MakeIconLabel(StudioUi.Icons.Copy, "Copy", Colors.White, 13));
         _copyBtn.Padding = new Thickness(10, 9, 10, 9);
         _copyBtn.Click += async (_, _) => await CopyCurrentToClipboardAsync();
         Grid.SetColumn(_copyBtn, 0);
 
-        _saveBtn = MakeAccentButton("↓ Simpan", AccentBlue);
+        _saveBtn = MakeAccentButtonContent(StudioUi.MakeIconLabel(StudioUi.Icons.Download, "Simpan", Colors.White, 13), AccentBlue);
         _saveBtn.Padding = new Thickness(10, 9, 10, 9);
         _saveBtn.Click += async (_, _) => await SaveCurrentAsync(promptSaveAs: false);
         Grid.SetColumn(_saveBtn, 2);
@@ -462,7 +491,7 @@ public sealed class ScreenshotPreviewWindow : Window
             Foreground = new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)),
             Margin = new Thickness(0, 0, 0, 4)
         });
-        _pdfPageCombo = new ComboBox { FontSize = 11.5 };
+        _pdfPageCombo = new ComboBox { FontSize = 11.5, Style = StudioUi.CreateDarkComboBoxStyle() };
         foreach (var ps in Enum.GetValues<PdfPageSize>())
             _pdfPageCombo.Items.Add(ps.GetDisplayLabel());
         _pdfPageCombo.SelectedIndex = Array.IndexOf(Enum.GetValues<PdfPageSize>(), _pdfPageSize);
@@ -488,7 +517,7 @@ public sealed class ScreenshotPreviewWindow : Window
             Margin = new Thickness(0, 0, 0, 4)
         });
         var scaleModes = Enum.GetValues<ExportScaleMode>();
-        _scaleCombo = new ComboBox { FontSize = 11.5, Margin = new Thickness(0, 0, 0, 8) };
+        _scaleCombo = new ComboBox { FontSize = 11.5, Margin = new Thickness(0, 0, 0, 8), Style = StudioUi.CreateDarkComboBoxStyle() };
         foreach (var m in scaleModes)
             _scaleCombo.Items.Add(m.GetDisplayLabel());
         _scaleCombo.SelectedIndex = Array.IndexOf(scaleModes, _selectedScaleMode);
@@ -565,7 +594,8 @@ public sealed class ScreenshotPreviewWindow : Window
                 ToolTip = preset.GetDisplayName(),
                 Background = MakePresetPreviewBrush(preset),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)),
-                BorderThickness = new Thickness(1)
+                BorderThickness = new Thickness(1),
+                Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
             };
             btn.Click += (_, _) => ApplyBackgroundPreset(capturedPreset);
             _presetButtons[preset] = btn;
@@ -867,10 +897,10 @@ public sealed class ScreenshotPreviewWindow : Window
         var ok = await ClipboardHelper.CopyScreenshotAsync(render.Bitmap);
         if (ok)
         {
-            _copyBtn.Content = "✓ Disalin";
-            _copyBtn.Foreground = new SolidColorBrush(Color.FromRgb(74, 222, 128));
+            _copyBtn.Content = StudioUi.MakeIconLabel(StudioUi.Icons.Check, "Disalin", StudioUi.SuccessGreen, 13);
+            _copyBtn.Foreground = new SolidColorBrush(StudioUi.SuccessGreen);
             await Task.Delay(1400);
-            _copyBtn.Content = "❐ Copy";
+            _copyBtn.Content = StudioUi.MakeIconLabel(StudioUi.Icons.Copy, "Copy", Colors.White, 13);
             _copyBtn.Foreground = Brushes.White;
         }
     }
@@ -904,7 +934,8 @@ public sealed class ScreenshotPreviewWindow : Window
         _isExporting = true;
         _saveBtn.IsEnabled = false;
         _saveBtn.Content = "Menyimpan…";
-        _statusMessageLabel.Visibility = Visibility.Collapsed;
+        _statusBanner.Visibility = Visibility.Collapsed;
+        _revealSavedBtn.Visibility = Visibility.Collapsed;
 
         using var exportBmp = render.Bitmap.Copy();
         try
@@ -917,26 +948,33 @@ public sealed class ScreenshotPreviewWindow : Window
             );
 
             await _coordinator.RecordScreenshotExportAsync(result, exportBmp);
+            _lastSavedPath = result.OutputPath;
 
             var msg = $"Tersimpan: {Path.GetFileName(result.OutputPath)} ({AppCoordinator.FormatBytes(result.FileSize)})";
             if (!string.IsNullOrWhiteSpace(result.WarningMessage))
                 msg += $"\n{result.WarningMessage}";
 
-            _statusMessageLabel.Foreground = new SolidColorBrush(Color.FromRgb(74, 222, 128));
+            _statusBanner.Background = new SolidColorBrush(Color.FromArgb(20, 74, 222, 128));
+            _statusBanner.BorderBrush = new SolidColorBrush(Color.FromArgb(55, 74, 222, 128));
+            _statusMessageLabel.Foreground = new SolidColorBrush(StudioUi.SuccessGreen);
             _statusMessageLabel.Text = msg;
-            _statusMessageLabel.Visibility = Visibility.Visible;
+            _revealSavedBtn.Visibility = Visibility.Visible;
+            _statusBanner.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
-            _statusMessageLabel.Foreground = new SolidColorBrush(Color.FromRgb(255, 115, 110));
+            _statusBanner.Background = new SolidColorBrush(Color.FromArgb(24, 245, 74, 69));
+            _statusBanner.BorderBrush = new SolidColorBrush(Color.FromArgb(65, 245, 74, 69));
+            _statusMessageLabel.Foreground = new SolidColorBrush(Color.FromRgb(255, 130, 125));
             _statusMessageLabel.Text = ex.Message;
-            _statusMessageLabel.Visibility = Visibility.Visible;
+            _revealSavedBtn.Visibility = Visibility.Collapsed;
+            _statusBanner.Visibility = Visibility.Visible;
         }
         finally
         {
             _isExporting = false;
             _saveBtn.IsEnabled = true;
-            _saveBtn.Content = "↓ Simpan";
+            _saveBtn.Content = StudioUi.MakeIconLabel(StudioUi.Icons.Download, "Simpan", Colors.White, 13);
         }
     }
 
@@ -963,17 +1001,21 @@ public sealed class ScreenshotPreviewWindow : Window
         Margin = new Thickness(8, 0, 8, 0)
     };
 
-    private static Button MakeToolChip(string text, bool isActive)
+    private static Button MakeToolChip(string text, bool isActive) =>
+        MakeToolChipContent(text, isActive);
+
+    private static Button MakeToolChipContent(object content, bool isActive)
     {
         var btn = new Button
         {
-            Content = text,
+            Content = content,
             FontSize = 11.5,
             FontWeight = FontWeights.Medium,
             Padding = new Thickness(8, 5, 8, 5),
             Margin = new Thickness(2, 0, 2, 0),
             Cursor = Cursors.Hand,
-            BorderThickness = new Thickness(1)
+            BorderThickness = new Thickness(1),
+            Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
         };
         ApplyChipStyle(btn, isActive);
         return btn;
@@ -999,7 +1041,8 @@ public sealed class ScreenshotPreviewWindow : Window
             FontWeight = FontWeights.SemiBold,
             Padding = new Thickness(4, 6, 4, 6),
             Cursor = Cursors.Hand,
-            BorderThickness = new Thickness(1)
+            BorderThickness = new Thickness(1),
+            Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
         };
         ApplySegmentedStyle(btn, isActive);
         return btn;
@@ -1016,21 +1059,28 @@ public sealed class ScreenshotPreviewWindow : Window
             : Color.FromArgb(24, 255, 255, 255));
     }
 
-    private static Button MakeAccentButton(string text, Color color) => new()
+    private static Button MakeAccentButton(string text, Color color) =>
+        MakeAccentButtonContent(text, color);
+
+    private static Button MakeAccentButtonContent(object content, Color color) => new()
     {
-        Content = text,
+        Content = content,
         Foreground = Brushes.White,
         Background = new SolidColorBrush(color),
         FontSize = 12,
         FontWeight = FontWeights.SemiBold,
         Padding = new Thickness(10, 7, 10, 7),
         BorderThickness = new Thickness(0),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 7)
     };
 
-    private static Button MakeSubtleButton(string text) => new()
+    private static Button MakeSubtleButton(string text) =>
+        MakeSubtleButtonContent(text);
+
+    private static Button MakeSubtleButtonContent(object content) => new()
     {
-        Content = text,
+        Content = content,
         Foreground = Brushes.White,
         Background = new SolidColorBrush(SurfaceCard),
         BorderBrush = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255)),
@@ -1038,7 +1088,8 @@ public sealed class ScreenshotPreviewWindow : Window
         FontSize = 12,
         FontWeight = FontWeights.Medium,
         Padding = new Thickness(10, 7, 10, 7),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 7)
     };
 
     private static Brush MakePresetPreviewBrush(BackgroundPreset preset) => preset switch

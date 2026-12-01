@@ -132,6 +132,8 @@ public sealed class TrayController : IDisposable
 
         _popup = new TrayPopupWindow(_coordinator);
         _popup.Closed += (_, _) => _popup = null;
+        _popup.Loaded += (_, _) => PositionPopupNearTray(_popup);
+        _popup.SizeChanged += (_, _) => PositionPopupNearTray(_popup);
         PositionPopupNearTray(_popup);
         _popup.Show();
         _popup.Activate();
@@ -163,19 +165,19 @@ public sealed class TrayController : IDisposable
             return;
         }
 
-        const double width = 356;
-        const double estHeight = 420;
+        var width = popup.ActualWidth > 10 ? popup.ActualWidth : 356.0;
+        var height = popup.ActualHeight > 10 ? popup.ActualHeight : 380.0;
         var work = monitor.LogicalWorkArea;
 
-        double targetX = work.MaxX - width - 12;
+        double targetX = work.MaxX - width - 10;
         if (Win32Interop.GetCursorPos(out var pt))
         {
             var cursorLogicalX = pt.X / Math.Max(1.0, monitor.DpiScale);
-            targetX = Math.Clamp(cursorLogicalX - width / 2.0, work.MinX + 12, Math.Max(work.MinX + 12, work.MaxX - width - 12));
+            targetX = Math.Clamp(cursorLogicalX - width / 2.0, work.MinX + 10, Math.Max(work.MinX + 10, work.MaxX - width - 10));
         }
 
         popup.Left = Math.Round(targetX);
-        popup.Top = Math.Round(Math.Max(work.MinY + 12, work.MaxY - estHeight - 12));
+        popup.Top = Math.Round(Math.Max(work.MinY + 10, work.MaxY - height - 8));
     }
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -415,22 +417,20 @@ internal sealed class TrayPopupWindow : Window
         _lastExportMeta.Foreground = new SolidColorBrush(WpfColor.FromArgb(150, 255, 255, 255));
         _lastExportMeta.FontSize = 11;
 
-        _copyLastBtn = MakeIconActionButton("❐", "Salin ke Clipboard");
+        _copyLastBtn = MakeIconActionButton(StudioUi.Icons.Copy, "Salin ke Clipboard");
         _copyLastBtn.Margin = new Thickness(6, 0, 5, 0);
         _copyLastBtn.Click += async (_, _) =>
         {
             if (_coordinator.LastExport is LastExportInfo info)
             {
                 await _coordinator.CopyLastExportToClipboardAsync(info);
-                _copyLastBtn.Content = "✓";
-                _copyLastBtn.Foreground = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
+                _copyLastBtn.Content = StudioUi.MakeVectorIcon(StudioUi.Icons.Check, StudioUi.SuccessGreen, 13);
                 await Task.Delay(1400);
-                _copyLastBtn.Content = "❐";
-                _copyLastBtn.Foreground = WpfBrushes.White;
+                _copyLastBtn.Content = StudioUi.MakeVectorIcon(StudioUi.Icons.Copy, Colors.White, 13);
             }
         };
 
-        var revealBtn = MakeIconActionButton("📁", "Tampilkan di File Explorer");
+        var revealBtn = MakeIconActionButton(StudioUi.Icons.Folder, "Tampilkan di File Explorer");
         revealBtn.Click += (_, _) =>
         {
             if (_coordinator.LastExport is LastExportInfo info)
@@ -499,7 +499,7 @@ internal sealed class TrayPopupWindow : Window
         DockPanel.SetDock(quitBtn, Dock.Right);
         footer.Children.Add(quitBtn);
 
-        var settingsBtn = MakeFooterButton("⚙  Settings…", muted: false);
+        var settingsBtn = MakeFooterButton("Settings…", StudioUi.Icons.Gear, muted: false);
         settingsBtn.Click += (_, _) => _coordinator.OpenSettings();
         footer.Children.Add(settingsBtn);
         root.Children.Add(footer);
@@ -545,7 +545,8 @@ internal sealed class TrayPopupWindow : Window
                     title: "Screenshot",
                     subtitle: $"{s.DefaultScreenshotFormat.GetDisplayLabel()} · {s.DefaultScreenshotScaleMode.GetShortLabel()}",
                     shortcut: "Ctrl+⇧+7",
-                    glyph: "📷",
+                    iconPath: StudioUi.Icons.Camera,
+                    iconFilled: false,
                     accent: CaptureBlue,
                     onClick: () => _coordinator.BeginSelection(CaptureMode.Screenshot)
                 );
@@ -555,7 +556,8 @@ internal sealed class TrayPopupWindow : Window
                     title: "Rekam",
                     subtitle: $"{s.DefaultFormat.GetDisplayName()} · {s.DefaultFps} fps",
                     shortcut: "Ctrl+⇧+6",
-                    glyph: "●",
+                    iconPath: StudioUi.Icons.RecordDot,
+                    iconFilled: true,
                     accent: RekordCrimson,
                     onClick: () => _coordinator.BeginSelection(CaptureMode.Record)
                 );
@@ -569,7 +571,7 @@ internal sealed class TrayPopupWindow : Window
                 var scrollRow = MakeTier2WideRow(
                     title: "Scrolling Screenshot",
                     meta: "Manual live-stitch",
-                    glyph: "↕",
+                    iconPath: StudioUi.Icons.Scroll,
                     accent: CaptureBlue,
                     onClick: () => _coordinator.BeginSelection(CaptureMode.Scroll)
                 );
@@ -584,13 +586,13 @@ internal sealed class TrayPopupWindow : Window
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var (ctaLabel, ctaColor) = mode switch
+                var (ctaLabel, ctaIcon, ctaFilled, ctaColor) = mode switch
                 {
-                    CaptureMode.Screenshot => ("📷 Ambil Screenshot", CaptureBlue),
-                    CaptureMode.Scroll => ("↕ Mulai Scroll", CaptureBlue),
-                    _ => ("● Mulai Rekam", RekordCrimson)
+                    CaptureMode.Screenshot => ("Ambil Screenshot", StudioUi.Icons.Camera, false, CaptureBlue),
+                    CaptureMode.Scroll => ("Mulai Scroll", StudioUi.Icons.Scroll, false, CaptureBlue),
+                    _ => ("Mulai Rekam", StudioUi.Icons.RecordDot, true, RekordCrimson)
                 };
-                var startBtn = MakeSolidButton(ctaLabel, ctaColor);
+                var startBtn = MakeSolidButton(ctaLabel, ctaColor, ctaIcon, ctaFilled);
                 startBtn.Click += (_, _) =>
                 {
                     if (mode == CaptureMode.Screenshot)
@@ -803,14 +805,11 @@ internal sealed class TrayPopupWindow : Window
             }
             else
             {
-                _lastExportThumbHost.Child = new TextBlock
-                {
-                    Text = info.IsScreenshot ? "🖼" : "🎞",
-                    FontSize = 16,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = new SolidColorBrush(WpfColor.FromArgb(170, 255, 255, 255))
-                };
+                _lastExportThumbHost.Child = StudioUi.MakeVectorIcon(
+                    info.IsScreenshot ? StudioUi.Icons.Image : StudioUi.Icons.Film,
+                    WpfColor.FromArgb(160, 255, 255, 255),
+                    16
+                );
             }
         }
         else
@@ -830,7 +829,7 @@ internal sealed class TrayPopupWindow : Window
         }
     }
 
-    private Border MakeTier1Tile(string title, string subtitle, string shortcut, string glyph, WpfColor accent, Action onClick)
+    private Border MakeTier1Tile(string title, string subtitle, string shortcut, string iconPath, bool iconFilled, WpfColor accent, Action onClick)
     {
         var badgeBorder = new Border
         {
@@ -840,14 +839,7 @@ internal sealed class TrayPopupWindow : Window
             Background = new SolidColorBrush(WpfColor.FromArgb(44, accent.R, accent.G, accent.B)),
             BorderBrush = new SolidColorBrush(WpfColor.FromArgb(62, accent.R, accent.G, accent.B)),
             BorderThickness = new Thickness(1),
-            Child = new TextBlock
-            {
-                Text = glyph,
-                FontSize = glyph == "●" ? 13 : 12.5,
-                Foreground = new SolidColorBrush(accent),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Child = StudioUi.MakeVectorIcon(iconPath, accent, iconFilled ? 11.5 : 15, filled: iconFilled)
         };
 
         var shortcutPill = new Border
@@ -920,18 +912,15 @@ internal sealed class TrayPopupWindow : Window
         return tile;
     }
 
-    private Border MakeTier2WideRow(string title, string meta, string glyph, WpfColor accent, Action onClick)
+    private Border MakeTier2WideRow(string title, string meta, string iconPath, WpfColor accent, Action onClick)
     {
-        var iconText = new TextBlock
+        var iconHost = new ContentControl
         {
-            Text = glyph,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(WpfColor.FromArgb(210, accent.R, accent.G, accent.B)),
             Width = 20,
-            TextAlignment = TextAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 7, 0)
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0),
+            Content = StudioUi.MakeVectorIcon(iconPath, WpfColor.FromArgb(210, accent.R, accent.G, accent.B), 14)
         };
 
         var titleText = new TextBlock
@@ -969,7 +958,7 @@ internal sealed class TrayPopupWindow : Window
         row.Children.Add(right);
 
         var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(iconText);
+        left.Children.Add(iconHost);
         left.Children.Add(titleText);
         row.Children.Add(left);
 
@@ -988,7 +977,7 @@ internal sealed class TrayPopupWindow : Window
         {
             border.Background = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255));
             border.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(62, accent.R, accent.G, accent.B));
-            iconText.Foreground = new SolidColorBrush(accent);
+            iconHost.Content = StudioUi.MakeVectorIcon(iconPath, accent, 14);
             titleText.Foreground = WpfBrushes.White;
             chevron.Foreground = new SolidColorBrush(accent);
         };
@@ -996,7 +985,7 @@ internal sealed class TrayPopupWindow : Window
         {
             border.Background = new SolidColorBrush(WpfColor.FromArgb(10, 255, 255, 255));
             border.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255));
-            iconText.Foreground = new SolidColorBrush(WpfColor.FromArgb(210, accent.R, accent.G, accent.B));
+            iconHost.Content = StudioUi.MakeVectorIcon(iconPath, WpfColor.FromArgb(210, accent.R, accent.G, accent.B), 14);
             titleText.Foreground = new SolidColorBrush(WpfColor.FromArgb(228, 255, 255, 255));
             chevron.Foreground = new SolidColorBrush(WpfColor.FromArgb(115, 255, 255, 255));
         };
@@ -1006,14 +995,14 @@ internal sealed class TrayPopupWindow : Window
 
     private Border MakeFolderHeaderButton()
     {
-        var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        stack.Children.Add(new TextBlock
+        var folderIconHost = new ContentControl
         {
-            Text = "📁",
-            FontSize = 11,
             Margin = new Thickness(0, 0, 5, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        });
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = StudioUi.MakeVectorIcon(StudioUi.Icons.Folder, WpfColor.FromArgb(165, 255, 255, 255), 13)
+        };
+        var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        stack.Children.Add(folderIconHost);
         _folderBtnLabel.FontSize = 12;
         _folderBtnLabel.FontWeight = FontWeights.Medium;
         _folderBtnLabel.Foreground = new SolidColorBrush(WpfColor.FromArgb(165, 255, 255, 255));
@@ -1033,11 +1022,13 @@ internal sealed class TrayPopupWindow : Window
         {
             btn.Background = new SolidColorBrush(WpfColor.FromArgb(22, 255, 255, 255));
             _folderBtnLabel.Foreground = WpfBrushes.White;
+            folderIconHost.Content = StudioUi.MakeVectorIcon(StudioUi.Icons.Folder, Colors.White, 13);
         };
         btn.MouseLeave += (_, _) =>
         {
             btn.Background = WpfBrushes.Transparent;
             _folderBtnLabel.Foreground = new SolidColorBrush(WpfColor.FromArgb(165, 255, 255, 255));
+            folderIconHost.Content = StudioUi.MakeVectorIcon(StudioUi.Icons.Folder, WpfColor.FromArgb(165, 255, 255, 255), 13);
         };
         btn.MouseLeftButtonUp += (_, _) =>
         {
@@ -1068,16 +1059,17 @@ internal sealed class TrayPopupWindow : Window
         Margin = new Thickness(12, 0, 0, 0)
     };
 
-    private static Button MakeSolidButton(string text, WpfColor color) => new()
+    private static Button MakeSolidButton(string text, WpfColor color, string? iconPath = null, bool iconFilled = false) => new()
     {
-        Content = text,
+        Content = iconPath is null ? text : StudioUi.MakeIconLabel(iconPath, text, Colors.White, iconFilled ? 10.5 : 13, iconFilled),
         Foreground = WpfBrushes.White,
         Background = new SolidColorBrush(color),
         FontSize = 12,
         FontWeight = FontWeights.SemiBold,
         Padding = new Thickness(10, 7, 10, 7),
         BorderThickness = new Thickness(0),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 7)
     };
 
     private static Button MakeNeutralButton(string text) => new()
@@ -1090,48 +1082,40 @@ internal sealed class TrayPopupWindow : Window
         FontSize = 12,
         FontWeight = FontWeights.Medium,
         Padding = new Thickness(10, 7, 10, 7),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 7)
     };
 
-    private static Button MakeIconActionButton(string glyph, string tooltip) => new()
+    private static Button MakeIconActionButton(string iconPath, string tooltip) => new()
     {
-        Content = glyph,
+        Content = StudioUi.MakeVectorIcon(iconPath, Colors.White, 13),
         Width = 28,
         Height = 28,
         Foreground = WpfBrushes.White,
         Background = new SolidColorBrush(WpfColor.FromArgb(18, 255, 255, 255)),
         BorderBrush = new SolidColorBrush(WpfColor.FromArgb(24, 255, 255, 255)),
         BorderThickness = new Thickness(1),
-        FontSize = 12,
         ToolTip = tooltip,
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
     };
 
-    private static Button MakeFooterButton(string text, bool muted)
+    private static Button MakeFooterButton(string text, string? iconPath = null, bool muted = false)
     {
-        var baseFg = muted
-            ? new SolidColorBrush(WpfColor.FromArgb(150, 255, 255, 255))
-            : new SolidColorBrush(WpfColor.FromArgb(225, 255, 255, 255));
+        var fgColor = muted
+            ? WpfColor.FromArgb(155, 255, 255, 255)
+            : WpfColor.FromArgb(225, 255, 255, 255);
         var btn = new Button
         {
-            Content = text,
-            Foreground = baseFg,
+            Content = iconPath is null ? text : StudioUi.MakeIconLabel(iconPath, text, fgColor, 13),
+            Foreground = new SolidColorBrush(fgColor),
             Background = WpfBrushes.Transparent,
             FontSize = 12,
             FontWeight = FontWeights.Medium,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(7, 4, 7, 4),
-            Cursor = Cursors.Hand
-        };
-        btn.MouseEnter += (_, _) =>
-        {
-            btn.Foreground = WpfBrushes.White;
-            btn.Background = new SolidColorBrush(WpfColor.FromArgb(22, 255, 255, 255));
-        };
-        btn.MouseLeave += (_, _) =>
-        {
-            btn.Foreground = baseFg;
-            btn.Background = WpfBrushes.Transparent;
+            Cursor = Cursors.Hand,
+            Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
         };
         return btn;
     }

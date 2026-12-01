@@ -372,7 +372,12 @@ public sealed class SettingsWindow : Window
 
     private static ComboBox MakeComboBox(string[] items, int selectedIndex)
     {
-        var cb = new ComboBox { Width = 230, FontSize = 11.5 };
+        var cb = new ComboBox
+        {
+            Width = 230,
+            FontSize = 11.5,
+            Style = StudioUi.CreateDarkComboBoxStyle()
+        };
         foreach (var item in items)
             cb.Items.Add(item);
         if (selectedIndex >= 0 && selectedIndex < items.Length)
@@ -384,10 +389,12 @@ public sealed class SettingsWindow : Window
     {
         Content = text,
         Foreground = Brushes.White,
-        Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+        Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
+        BorderBrush = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255)),
+        BorderThickness = new Thickness(1),
         FontSize = 11.5,
         Padding = new Thickness(10, 4, 10, 4),
-        BorderThickness = new Thickness(0),
-        Cursor = Cursors.Hand
+        Cursor = Cursors.Hand,
+        Style = StudioUi.CreateButtonStyle(cornerRadius: 6)
     };
 }
