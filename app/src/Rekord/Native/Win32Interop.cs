@@ -45,6 +45,7 @@ internal static class Win32Interop
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
 
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -250,6 +251,47 @@ internal static class Win32Interop
     {
         if (hwnd == IntPtr.Zero) return;
         _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    /// <summary>
+    /// Positions and sizes a window in exact Win32 physical virtual-screen pixels (Per-Monitor V2 safe).
+    /// Applies SetWindowPos twice so if the first call crosses onto a monitor with a different DPI
+    /// and triggers WPF's WM_DPICHANGED auto-rescale, the second call locks the exact target physical bounds.
+    /// </summary>
+    public static void SetWindowPhysicalBounds(
+        IntPtr hwnd,
+        int x,
+        int y,
+        int width,
+        int height,
+        bool topmost = true,
+        bool noActivate = true)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        var safeW = Math.Max(1, width);
+        var safeH = Math.Max(1, height);
+        uint flags = (noActivate ? SWP_NOACTIVATE : 0u) | (topmost ? 0u : SWP_NOZORDER);
+        var insertAfter = topmost ? HWND_TOPMOST : IntPtr.Zero;
+
+        _ = SetWindowPos(hwnd, insertAfter, x, y, safeW, safeH, flags);
+        _ = SetWindowPos(hwnd, insertAfter, x, y, safeW, safeH, flags);
+    }
+
+    /// <summary>
+    /// Moves a window to exact Win32 physical screen coordinates while preserving its DPI-scaled size.
+    /// </summary>
+    public static void SetWindowPhysicalPosition(
+        IntPtr hwnd,
+        int x,
+        int y,
+        bool topmost = true,
+        bool noActivate = true)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        uint flags = SWP_NOSIZE | (noActivate ? SWP_NOACTIVATE : 0u) | (topmost ? 0u : SWP_NOZORDER);
+        var insertAfter = topmost ? HWND_TOPMOST : IntPtr.Zero;
+
+        _ = SetWindowPos(hwnd, insertAfter, x, y, 0, 0, flags);
     }
 
     public static void SetExcludeFromCapture(IntPtr hwnd, bool exclude)

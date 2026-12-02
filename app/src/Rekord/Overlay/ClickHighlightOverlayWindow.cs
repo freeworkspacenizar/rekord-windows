@@ -44,6 +44,7 @@ public sealed class ClickHighlightOverlayWindow : IDisposable
             ShowActivated = false,
             Topmost = true,
             ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.Manual,
             Left = monitor.LogicalBounds.X,
             Top = monitor.LogicalBounds.Y,
             Width = monitor.LogicalBounds.Width,
@@ -56,12 +57,30 @@ public sealed class ClickHighlightOverlayWindow : IDisposable
             var hwnd = new WindowInteropHelper(win).Handle;
             Win32Interop.HideFromAltTab(hwnd, noActivate: true);
             Win32Interop.SetClickThrough(hwnd, true);
+            Win32Interop.SetWindowPhysicalBounds(
+                hwnd,
+                monitor.PhysicalX,
+                monitor.PhysicalY,
+                monitor.PhysicalWidth,
+                monitor.PhysicalHeight,
+                topmost: true,
+                noActivate: true
+            );
             // Intentionally NOT calling SetExcludeFromCapture so ripples appear in recordings!
         };
 
         _window = win;
         _canvas = canvas;
         win.Show();
+        Win32Interop.SetWindowPhysicalBounds(
+            new WindowInteropHelper(win).Handle,
+            monitor.PhysicalX,
+            monitor.PhysicalY,
+            monitor.PhysicalWidth,
+            monitor.PhysicalHeight,
+            topmost: true,
+            noActivate: true
+        );
 
         _hookDelegate = MouseHookCallback;
         var moduleHandle = Win32Interop.GetModuleHandle(null);

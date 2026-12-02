@@ -33,6 +33,56 @@ public sealed class RekordCoreTests
     }
 
     [Fact]
+    public void ToGlobalPhysicalRect_HandlesSecondaryMixedDpiMonitorOffsets()
+    {
+        // Secondary 100% monitor positioned to the left of primary 150% monitor
+        var leftSecondary = CaptureGeometry.ToGlobalPhysicalRect(
+            new RectD(100, 80, 640, 400),
+            monitorPhysicalX: -1920,
+            monitorPhysicalY: 0,
+            monitorPhysicalWidth: 1920,
+            monitorPhysicalHeight: 1080,
+            dpiScale: 1.0
+        );
+        Assert.Equal((-1820, 80, 640, 400), leftSecondary);
+
+        // Secondary 150% monitor positioned to the right of primary 100% monitor
+        var rightHiDpi = CaptureGeometry.ToGlobalPhysicalRect(
+            new RectD(200, 100, 400, 300),
+            monitorPhysicalX: 1920,
+            monitorPhysicalY: -180,
+            monitorPhysicalWidth: 2880,
+            monitorPhysicalHeight: 1620,
+            dpiScale: 1.5
+        );
+        Assert.Equal((2220, -30, 600, 450), rightHiDpi);
+    }
+
+    [Fact]
+    public void ComputeFloatingToolbarPhysicalPosition_CentersBelowAndFlipsAboveNearTaskbar()
+    {
+        // Secondary monitor at X = -1920, work area height 1040 (40px taskbar)
+        var below = CaptureGeometry.ComputeFloatingToolbarPhysicalPosition(
+            selPhysX: -1520, selPhysY: 200, selPhysW: 600, selPhysH: 300,
+            pillPhysW: 500, pillPhysH: 44,
+            workPhysX: -1920, workPhysY: 0, workPhysW: 1920, workPhysH: 1040,
+            dpiScale: 1.0
+        );
+        Assert.Equal(-1470, below.X);
+        Assert.Equal(512, below.Y);
+
+        // Selection near bottom taskbar -> flips above selection rect
+        var flippedAbove = CaptureGeometry.ComputeFloatingToolbarPhysicalPosition(
+            selPhysX: -1520, selPhysY: 700, selPhysW: 600, selPhysH: 320,
+            pillPhysW: 500, pillPhysH: 44,
+            workPhysX: -1920, workPhysY: 0, workPhysW: 1920, workPhysH: 1040,
+            dpiScale: 1.0
+        );
+        Assert.Equal(-1470, flippedAbove.X);
+        Assert.Equal(644, flippedAbove.Y);
+    }
+
+    [Fact]
     public void ApplyAspectRatio_16x9_ClampsInsideBounds()
     {
         var bounds = new RectD(0, 0, 1280, 800);

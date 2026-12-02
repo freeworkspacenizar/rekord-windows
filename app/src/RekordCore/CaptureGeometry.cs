@@ -415,6 +415,64 @@ public static class CaptureGeometry
     }
 
     /// <summary>
+    /// Converts a display-local selection rect in WPF DIPs into global Win32 virtual-screen physical pixel coordinates.
+    /// </summary>
+    public static (int X, int Y, int Width, int Height) ToGlobalPhysicalRect(
+        RectD logicalLocalRect,
+        int monitorPhysicalX,
+        int monitorPhysicalY,
+        int monitorPhysicalWidth,
+        int monitorPhysicalHeight,
+        double dpiScale)
+    {
+        var (localX, localY, w, h) = ToPhysicalPixelRect(
+            logicalLocalRect,
+            monitorPhysicalWidth,
+            monitorPhysicalHeight,
+            dpiScale
+        );
+        return (monitorPhysicalX + localX, monitorPhysicalY + localY, w, h);
+    }
+
+    /// <summary>
+    /// Computes the floating toolbar physical top-left position on the target monitor's physical work area
+    /// (prefers below the selection rect, flips above if near the bottom edge).
+    /// </summary>
+    public static (int X, int Y) ComputeFloatingToolbarPhysicalPosition(
+        int selPhysX,
+        int selPhysY,
+        int selPhysW,
+        int selPhysH,
+        int pillPhysW,
+        int pillPhysH,
+        int workPhysX,
+        int workPhysY,
+        int workPhysW,
+        int workPhysH,
+        double dpiScale)
+    {
+        var safeScale = Math.Max(1.0, dpiScale);
+        var gap = (int)Math.Round(12.0 * safeScale);
+        var edgePadX = (int)Math.Round(12.0 * safeScale);
+        var edgePadY = (int)Math.Round(8.0 * safeScale);
+
+        var workRight = workPhysX + workPhysW;
+        var workBottom = workPhysY + workPhysH;
+
+        var minX = workPhysX + edgePadX;
+        var maxX = Math.Max(minX, workRight - pillPhysW - edgePadX);
+        var x = Math.Clamp(selPhysX + (selPhysW - pillPhysW) / 2, minX, maxX);
+
+        var y = selPhysY + selPhysH + gap;
+        if (y + pillPhysH > workBottom - edgePadY)
+            y = selPhysY - pillPhysH - gap;
+        if (y < workPhysY + edgePadY)
+            y = Math.Max(workPhysY + edgePadY, workBottom - pillPhysH - edgePadX);
+
+        return (x, y);
+    }
+
+    /// <summary>
     /// Default centered selection rect (55% width x 55% height, clamped cleanly) for a display in logical DIPs.
     /// </summary>
     public static RectD DefaultSelectionRect(SizeD displaySize)

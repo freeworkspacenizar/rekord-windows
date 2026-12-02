@@ -22,7 +22,7 @@ public sealed class CountdownHudWindow
     private TextBlock? _label;
     private CancellationTokenSource? _cts;
 
-    public async Task RunAsync(int seconds, RectD globalLogicalRect, Action onComplete)
+    public async Task RunAsync(int seconds, (int X, int Y, int Width, int Height) globalPhysicalRect, double dpiScale, Action onComplete)
     {
         Cancel();
         if (seconds <= 0)
@@ -32,6 +32,10 @@ public sealed class CountdownHudWindow
         }
 
         const double size = 124;
+        var safeScale = Math.Max(1.0, dpiScale);
+        var physSize = (int)Math.Round(size * safeScale);
+        var physX = globalPhysicalRect.X + (globalPhysicalRect.Width - physSize) / 2;
+        var physY = globalPhysicalRect.Y + (globalPhysicalRect.Height - physSize) / 2;
         var label = new TextBlock
         {
             Text = seconds.ToString(),
@@ -75,10 +79,9 @@ public sealed class CountdownHudWindow
             ShowActivated = false,
             Topmost = true,
             ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.Manual,
             Width = size,
             Height = size,
-            Left = globalLogicalRect.MidX - size / 2.0,
-            Top = globalLogicalRect.MidY - size / 2.0,
             Content = grid
         };
 
@@ -88,6 +91,7 @@ public sealed class CountdownHudWindow
             Win32Interop.HideFromAltTab(hwnd, noActivate: true);
             Win32Interop.SetClickThrough(hwnd, true);
             Win32Interop.SetExcludeFromCapture(hwnd, true);
+            Win32Interop.SetWindowPhysicalBounds(hwnd, physX, physY, physSize, physSize, topmost: true, noActivate: true);
         };
 
         _window = win;
@@ -96,6 +100,7 @@ public sealed class CountdownHudWindow
         var token = _cts.Token;
 
         win.Show();
+        Win32Interop.SetWindowPhysicalBounds(new WindowInteropHelper(win).Handle, physX, physY, physSize, physSize, topmost: true, noActivate: true);
 
         try
         {

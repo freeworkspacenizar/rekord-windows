@@ -340,7 +340,8 @@ public sealed class AppCoordinator : IDisposable
             _overlayController.TransitionTo(OverlayMode.Countdown);
             NotifyStateChanged();
 
-            _ = _countdownHud.RunAsync(countdownSec, _overlayController.SelectionGlobalLogicalRect, LaunchActualCapture);
+            var dpiScale = _overlayController.TargetMonitor?.DpiScale ?? 1.0;
+            _ = _countdownHud.RunAsync(countdownSec, _overlayController.SelectionGlobalPhysicalRect, dpiScale, LaunchActualCapture);
         }
         else
         {

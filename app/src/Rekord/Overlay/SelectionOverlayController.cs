@@ -74,6 +74,23 @@ public sealed class SelectionOverlayController
         _settings = settings;
     }
 
+    public (int X, int Y, int Width, int Height) SelectionGlobalPhysicalRect
+    {
+        get
+        {
+            if (TargetMonitor is null)
+                return ((int)Math.Round(SelectionRect.X), (int)Math.Round(SelectionRect.Y), (int)Math.Round(SelectionRect.Width), (int)Math.Round(SelectionRect.Height));
+            return CaptureGeometry.ToGlobalPhysicalRect(
+                SelectionRect,
+                TargetMonitor.PhysicalX,
+                TargetMonitor.PhysicalY,
+                TargetMonitor.PhysicalWidth,
+                TargetMonitor.PhysicalHeight,
+                TargetMonitor.DpiScale
+            );
+        }
+    }
+
     public RectD SelectionGlobalLogicalRect
     {
         get
@@ -118,7 +135,19 @@ public sealed class SelectionOverlayController
         RepositionToolbar();
 
         _overlayWindow?.Show();
-        _overlayWindow?.Activate();
+        if (_overlayWindow is not null)
+        {
+            Win32Interop.SetWindowPhysicalBounds(
+                new WindowInteropHelper(_overlayWindow).Handle,
+                monitor.PhysicalX,
+                monitor.PhysicalY,
+                monitor.PhysicalWidth,
+                monitor.PhysicalHeight,
+                topmost: true,
+                noActivate: false
+            );
+            _overlayWindow.Activate();
+        }
         if (_toolbarWindow is not null)
         {
             if (_overlayWindow is not null)
@@ -192,6 +221,18 @@ public sealed class SelectionOverlayController
                 var hwnd = new WindowInteropHelper(_overlayWindow).Handle;
                 Win32Interop.SetClickThrough(hwnd, newMode != OverlayMode.Selecting);
                 _overlayWindow.Show();
+                if (TargetMonitor is not null)
+                {
+                    Win32Interop.SetWindowPhysicalBounds(
+                        hwnd,
+                        TargetMonitor.PhysicalX,
+                        TargetMonitor.PhysicalY,
+                        TargetMonitor.PhysicalWidth,
+                        TargetMonitor.PhysicalHeight,
+                        topmost: true,
+                        noActivate: newMode != OverlayMode.Selecting
+                    );
+                }
             }
         }
 
@@ -249,9 +290,16 @@ public sealed class SelectionOverlayController
 
     private void ShowOrUpdateBorderStrips(OverlayMode mode)
     {
-        const double thickness = 3.0;
-        const double pad = 1.0; // 1px outside capture rect so interior pixels are 100% untouched
-        var g = SelectionGlobalLogicalRect;
+        var mon = TargetMonitor;
+        if (mon is null) return;
+
+        var scale = Math.Max(1.0, mon.DpiScale);
+        var thickness = Math.Max(2, (int)Math.Round(3.0 * scale));
+        var pad = Math.Max(1, (int)Math.Round(1.0 * scale)); // exterior gap so interior capture pixels stay 100% untouched
+        var (gLeft, gTop, capW, capH) = SelectionGlobalPhysicalRect;
+        var gRight = gLeft + capW;
+        var gBottom = gTop + capH;
+
         var brush = new SolidColorBrush(mode switch
         {
             OverlayMode.Paused => Color.FromRgb(255, 184, 41),
@@ -259,16 +307,16 @@ public sealed class SelectionOverlayController
             _ => Color.FromRgb(255, 68, 58)
         });
 
-        var stripRects = new[]
+        var stripRects = new (int X, int Y, int W, int H)[]
         {
             // Top
-            new Rect(g.MinX - pad - thickness, g.MinY - pad - thickness, g.Width + (pad + thickness) * 2, thickness),
+            (gLeft - pad - thickness, gTop - pad - thickness, capW + (pad + thickness) * 2, thickness),
             // Bottom
-            new Rect(g.MinX - pad - thickness, g.MaxY + pad, g.Width + (pad + thickness) * 2, thickness),
+            (gLeft - pad - thickness, gBottom + pad, capW + (pad + thickness) * 2, thickness),
             // Left
-            new Rect(g.MinX - pad - thickness, g.MinY - pad, thickness, g.Height + pad * 2),
+            (gLeft - pad - thickness, gTop - pad, thickness, capH + pad * 2),
             // Right
-            new Rect(g.MaxX + pad, g.MinY - pad, thickness, g.Height + pad * 2)
+            (gRight + pad, gTop - pad, thickness, capH + pad * 2)
         };
 
         for (var i = 0; i < 4; i++)
@@ -276,6 +324,7 @@ public sealed class SelectionOverlayController
             var r = stripRects[i];
             if (_borderStrips[i] is null)
             {
+                var initialRect = r;
                 var strip = new Window
                 {
                     WindowStyle = WindowStyle.None,
@@ -285,10 +334,9 @@ public sealed class SelectionOverlayController
                     ShowActivated = false,
                     Topmost = true,
                     ResizeMode = ResizeMode.NoResize,
-                    Left = r.X,
-                    Top = r.Y,
-                    Width = Math.Max(1, r.Width),
-                    Height = Math.Max(1, r.Height)
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Width = Math.Max(1, r.W / scale),
+                    Height = Math.Max(1, r.H / scale)
                 };
                 strip.SourceInitialized += (_, _) =>
                 {
@@ -296,19 +344,18 @@ public sealed class SelectionOverlayController
                     Win32Interop.HideFromAltTab(hwnd, noActivate: true);
                     Win32Interop.SetClickThrough(hwnd, true);
                     Win32Interop.SetExcludeFromCapture(hwnd, true);
+                    Win32Interop.SetWindowPhysicalBounds(hwnd, initialRect.X, initialRect.Y, initialRect.W, initialRect.H, topmost: true, noActivate: true);
                 };
                 _borderStrips[i] = strip;
                 strip.Show();
+                Win32Interop.SetWindowPhysicalBounds(new WindowInteropHelper(strip).Handle, r.X, r.Y, r.W, r.H, topmost: true, noActivate: true);
             }
             else
             {
                 var strip = _borderStrips[i]!;
                 strip.Background = brush;
-                strip.Left = r.X;
-                strip.Top = r.Y;
-                strip.Width = Math.Max(1, r.Width);
-                strip.Height = Math.Max(1, r.Height);
                 if (!strip.IsVisible) strip.Show();
+                Win32Interop.SetWindowPhysicalBounds(new WindowInteropHelper(strip).Handle, r.X, r.Y, r.W, r.H, topmost: true, noActivate: true);
             }
         }
     }
@@ -393,6 +440,7 @@ public sealed class SelectionOverlayController
             ShowInTaskbar = false,
             Topmost = true,
             ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.Manual,
             Left = monitor.LogicalBounds.X,
             Top = monitor.LogicalBounds.Y,
             Width = monitor.LogicalBounds.Width,
@@ -405,6 +453,15 @@ public sealed class SelectionOverlayController
             var hwnd = new WindowInteropHelper(overlay).Handle;
             Win32Interop.HideFromAltTab(hwnd, noActivate: false);
             Win32Interop.SetExcludeFromCapture(hwnd, true);
+            Win32Interop.SetWindowPhysicalBounds(
+                hwnd,
+                monitor.PhysicalX,
+                monitor.PhysicalY,
+                monitor.PhysicalWidth,
+                monitor.PhysicalHeight,
+                topmost: true,
+                noActivate: false
+            );
         };
 
         overlay.KeyDown += (_, e) =>
@@ -453,6 +510,7 @@ public sealed class SelectionOverlayController
             ShowActivated = false,
             Topmost = true,
             ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.Manual,
             SizeToContent = SizeToContent.WidthAndHeight,
             Content = pillBorder
         };
@@ -462,6 +520,7 @@ public sealed class SelectionOverlayController
             var hwnd = new WindowInteropHelper(toolbar).Handle;
             Win32Interop.HideFromAltTab(hwnd, noActivate: true);
             Win32Interop.SetExcludeFromCapture(hwnd, true);
+            RepositionToolbar();
         };
 
         _overlayWindow = overlay;
@@ -845,27 +904,47 @@ public sealed class SelectionOverlayController
         if (_toolbarWindow is null || TargetMonitor is null) return;
         _toolbarWindow.UpdateLayout();
 
-        var pillW = _toolbarWindow.ActualWidth > 10 ? _toolbarWindow.ActualWidth : 520;
-        var pillH = _toolbarWindow.ActualHeight > 10 ? _toolbarWindow.ActualHeight : 44;
+        var hwnd = new WindowInteropHelper(_toolbarWindow).Handle;
+        if (hwnd == IntPtr.Zero) return;
 
-        var globalSel = SelectionGlobalLogicalRect;
-        var work = TargetMonitor.LogicalWorkArea;
-        const double gap = 12;
+        var mon = TargetMonitor;
+        var scale = Math.Max(1.0, mon.DpiScale);
+        var (selX, selY, selW, selH) = SelectionGlobalPhysicalRect;
 
-        var x = globalSel.MidX - pillW / 2.0;
-        x = Math.Clamp(x, work.MinX + 12, Math.Max(work.MinX + 12, work.MaxX - pillW - 12));
+        int pillW;
+        int pillH;
+        if (Win32Interop.GetWindowRect(hwnd, out var rect) && rect.Width > 10 && rect.Height > 10)
+        {
+            pillW = rect.Width;
+            pillH = rect.Height;
+        }
+        else
+        {
+            pillW = (int)Math.Round((_toolbarWindow.ActualWidth > 10 ? _toolbarWindow.ActualWidth : 520.0) * scale);
+            pillH = (int)Math.Round((_toolbarWindow.ActualHeight > 10 ? _toolbarWindow.ActualHeight : 44.0) * scale);
+        }
 
-        // Prefer placing pill cleanly below capture box; flip above if near bottom edge.
-        var y = globalSel.MaxY + gap;
-        if (y + pillH > work.MaxY - 8)
-            y = globalSel.MinY - pillH - gap;
-        if (y < work.MinY + 8)
-            y = work.MaxY - pillH - 12;
+        var (physX, physY) = CaptureGeometry.ComputeFloatingToolbarPhysicalPosition(
+            selX, selY, selW, selH,
+            pillW, pillH,
+            mon.PhysicalWorkX, mon.PhysicalWorkY, mon.PhysicalWorkWidth, mon.PhysicalWorkHeight,
+            scale
+        );
+        Win32Interop.SetWindowPhysicalPosition(hwnd, physX, physY, topmost: true, noActivate: true);
 
-        _toolbarWindow.Left = Math.Round(x);
-        _toolbarWindow.Top = Math.Round(y);
-        if (_toolbarWindow.IsVisible)
-            Win32Interop.BringTopmostNoActivate(new WindowInteropHelper(_toolbarWindow).Handle);
+        // If moving to a monitor with a different DPI changed the pill's physical size via WM_DPICHANGED, re-center once.
+        if (Win32Interop.GetWindowRect(hwnd, out var updatedRect) &&
+            updatedRect.Width > 10 && updatedRect.Height > 10 &&
+            (updatedRect.Width != pillW || updatedRect.Height != pillH))
+        {
+            var (reX, reY) = CaptureGeometry.ComputeFloatingToolbarPhysicalPosition(
+                selX, selY, selW, selH,
+                updatedRect.Width, updatedRect.Height,
+                mon.PhysicalWorkX, mon.PhysicalWorkY, mon.PhysicalWorkWidth, mon.PhysicalWorkHeight,
+                scale
+            );
+            Win32Interop.SetWindowPhysicalPosition(hwnd, reX, reY, topmost: true, noActivate: true);
+        }
     }
 
     private static UIElement CreateSeparator() => new Border
